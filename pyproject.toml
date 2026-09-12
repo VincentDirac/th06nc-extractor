@@ -1,0 +1,26 @@
+[project]
+name = "th06nc"
+version = "0.1.0"
+description = "Add your description here"
+readme = "README.md"
+authors = [
+    { name = "VincentDirac", email = "VincentDirac@qq.com" }
+]
+requires-python = ">=3.14"
+dependencies = [
+    "msgpack>=1.2.2",
+    "pillow>=12.3.0",
+    "texture2ddecoder>=1.0.6",
+    "zstandard>=0.25.0",
+]
+
+[project.scripts]
+th06nc = "th06nc:main"
+
+[[tool.uv.index]]
+url = "https://mirrors.aliyun.com/pypi/simple/"
+default = true
+
+[build-system]
+requires = ["uv_build>=0.12.11,<0.13.0"]
+build-backend = "uv_build"

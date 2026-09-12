@@ -1,0 +1,27 @@
+# Python-generated files
+__pycache__/
+*.py[oc]
+build/
+dist/
+wheels/
+*.egg-info
+
+# Virtual environments
+.venv
+
+# 游戏源文件和解包出来的数据文件
+*.exe
+steam_settings/
+data/
+replay/
+extracted/
+extracted-organized/
+extracted-png/
+*.dll
+*.bak
+*.png
+*.txt
+*.dat
+*.vdf
+*.env
+*.cfg
