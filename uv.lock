@@ -130,7 +130,7 @@ wheels = [
 ]
 
 [[package]]
-name = "th06nc"
+name = "th06nc-extractor"
 version = "0.1.0"
 source = { editable = "." }
 dependencies = [

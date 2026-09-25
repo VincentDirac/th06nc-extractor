@@ -1,11 +1,9 @@
 [project]
-name = "th06nc"
+name = "th06nc-extractor"
 version = "0.1.0"
 description = "Add your description here"
 readme = "README.md"
-authors = [
-    { name = "VincentDirac", email = "VincentDirac@qq.com" }
-]
+authors = [{ name = "VincentDirac", email = "VincentDirac@qq.com" }]
 requires-python = ">=3.14"
 dependencies = [
     "msgpack>=1.2.2",
@@ -15,7 +13,7 @@ dependencies = [
 ]
 
 [project.scripts]
-th06nc = "th06nc:main"
+th06nc-extractor = "th06nc-extractor:main"
 
 [[tool.uv.index]]
 url = "https://mirrors.aliyun.com/pypi/simple/"
