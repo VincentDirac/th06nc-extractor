@@ -111,7 +111,7 @@ def test_discover_standard_th06_not_misclassified(tmp_path):
     assert not files.ok and not files.has_game_assets
     assert files.exe_path == (root / "th06.exe").resolve()
     assert any(
-        "标准 TH06 DAT" in item and "thwiki-extract" in item
+        "标准 TH06 DAT" in item and "thunpack" in item
         for item in files.warnings
     )
     info = files.to_dict()
