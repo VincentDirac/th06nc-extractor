@@ -153,14 +153,23 @@ def make_dds_bgra(width: int = 2, height: int = 2) -> bytes:
     return bytes(header) + pixels
 
 
+def pack_msgpack(value: object) -> bytes:
+    """msgpack.packb is typed as bytes | None; these fixtures always encode."""
+    packed = msgpack.packb(value, use_bin_type=True)
+    assert isinstance(packed, bytes)
+    return packed
+
+
 def make_localization_msgpack() -> bytes:
-    return msgpack.packb(
+    packed = msgpack.packb(
         {
             "greeting": {"ja": "こんにちは", "zh-CN": "你好"},
             "only_ja": {"ja": "テスト"},
         },
         use_bin_type=True,
     )
+    assert isinstance(packed, bytes)
+    return packed
 
 
 def make_bgm_container(packet_count: int = 2) -> bytes:

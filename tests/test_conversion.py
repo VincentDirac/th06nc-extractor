@@ -4,6 +4,7 @@ import json
 
 import msgpack
 import pytest
+from helpers import pack_msgpack
 from PIL import Image
 
 from th06nc_extractor.localization import (
@@ -28,7 +29,7 @@ def test_json_value_bytes_and_ext():
 
 
 def test_decode_bytes_and_file(tmp_path):
-    packed = msgpack.packb({"a": 1, "b": b"\xfe"}, use_bin_type=True)
+    packed = pack_msgpack({"a": 1, "b": b"\xfe"})
     assert decode_bytes(packed) == {"a": 1, "b": {"__type__": "bytes", "base64": "/g=="}}
     destination = tmp_path / "decoded" / "sample.json"
     source = tmp_path / "source.msgpack"
@@ -160,7 +161,7 @@ def test_convert_dds_invalid_inputs(tmp_path):
 def test_decode_image_bytes_dds_and_png(tmp_path):
     import io
 
-    from helpers import make_dds_bgra, make_dds_bc1
+    from helpers import make_dds_bc1, make_dds_bgra
 
     from th06nc_extractor.textures import decode_image_bytes
 

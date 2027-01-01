@@ -1,10 +1,11 @@
 from __future__ import annotations
 
 import struct
+from typing import Any
 
 import pytest
-
 from helpers import make_bgm_container
+
 from th06nc_extractor.audio import (
     build_ogg_opus,
     decode_bgm_file,
@@ -16,8 +17,8 @@ from th06nc_extractor.audio import (
 )
 
 
-def _parse_pages(data: bytes) -> list[dict[str, object]]:
-    pages: list[dict[str, object]] = []
+def _parse_pages(data: bytes) -> list[dict[str, Any]]:
+    pages: list[dict[str, Any]] = []
     cursor = 0
     while cursor < len(data):
         assert data[cursor : cursor + 4] == b"OggS"

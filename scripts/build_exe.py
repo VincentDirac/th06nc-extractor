@@ -29,16 +29,20 @@ ENTRIES: dict[str, tuple[str, bool, str]] = {
     "cli": (
         "th06nc-extractor",
         False,
-        "from th06nc_extractor.cli import main\n\n"
-        'if __name__ == "__main__":\n'
-        "    raise SystemExit(main())\n",
+        (
+            "from th06nc_extractor.cli import main\n\n"
+            'if __name__ == "__main__":\n'
+            "    raise SystemExit(main())\n"
+        ),
     ),
     "gui": (
         "th06nc-extractor-gui",
         True,
-        "from th06nc_extractor.gui import main\n\n"
-        'if __name__ == "__main__":\n'
-        "    raise SystemExit(main())\n",
+        (
+            "from th06nc_extractor.gui import main\n\n"
+            'if __name__ == "__main__":\n'
+            "    raise SystemExit(main())\n"
+        ),
     ),
 }
 

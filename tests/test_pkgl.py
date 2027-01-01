@@ -3,14 +3,13 @@ from __future__ import annotations
 import json
 
 import pytest
-
 from helpers import build_pkgl
+
 from th06nc_extractor.pkgl import (
     decode_u64_field,
     extract_package,
     parse_index,
     read_package,
-    safe_name,
     unpack_resource,
     xor_decode,
 )
@@ -40,7 +39,7 @@ def test_read_package_and_extract(tmp_path):
         "other.bin": b"\x00\x01\x02\x03",
     }
     dat = build_pkgl(tmp_path / "data" / "th06CM.dat", resources, compress_names={"readme.txt"})
-    raw, seed, index_size, records = read_package(dat)
+    raw, _seed, _index_size, records = read_package(dat)
     assert raw[:4] == b"PKGL"
     assert [record["name"] for record in records] == list(resources)
     assert records[1]["field_06"] == len(resources["readme.txt"])

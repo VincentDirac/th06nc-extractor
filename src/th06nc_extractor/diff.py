@@ -10,20 +10,21 @@ from __future__ import annotations
 import hashlib
 import json
 import shutil
+from collections.abc import Callable, Iterable
 from pathlib import Path
-from typing import Callable, Iterable
+from typing import Any
 
 from .discovery import discover_game, resolve_executable
 from .errors import Th06Error
 from .msgpack_codec import decode_bytes as decode_msgpack_bytes
-from .pkgl import read_package, safe_name, unpack_resource, xor_decode
+from .pkgl import PkglRecord, read_package, safe_name, unpack_resource, xor_decode
 from .resources import resource_selected
 from .textures import convert_dds
 
 ProgressCallback = Callable[[str], None]
 
 
-def _decode_record(raw: bytes, record: dict[str, object]) -> bytes:
+def _decode_record(raw: bytes, record: PkglRecord) -> bytes:
     offset = int(record["offset"])
     size = int(record["size"])
     end = offset + size
@@ -47,7 +48,7 @@ def _sha256_file(path: Path) -> str:
 
 def _file_status(
     old_path: Path | None, new_path: Path | None, metadata_only: bool
-) -> dict[str, object]:
+) -> dict[str, Any]:
     if old_path is None and new_path is None:
         return {
             "status": "missing",
@@ -113,12 +114,12 @@ def _localization_map(data: object) -> dict[str, dict[str, str]] | None:
 
 def _diff_localization_maps(
     old_map: dict[str, dict[str, str]], new_map: dict[str, dict[str, str]]
-) -> dict[str, object]:
+) -> dict[str, Any]:
     old_keys = set(old_map)
     new_keys = set(new_map)
     added_keys = sorted(new_keys - old_keys)
     removed_keys = sorted(old_keys - new_keys)
-    changed_keys: list[dict[str, object]] = []
+    changed_keys: list[dict[str, Any]] = []
     cells_changed = 0
     for key in sorted(old_keys & new_keys):
         old_langs = old_map[key]
@@ -150,7 +151,7 @@ def _diff_localization_maps(
 
 def _diff_translation_bytes(
     old_bytes: bytes, new_bytes: bytes, source_name: str
-) -> dict[str, object] | None:
+) -> dict[str, Any] | None:
     try:
         old_obj = decode_msgpack_bytes(old_bytes, source_name)
         new_obj = decode_msgpack_bytes(new_bytes, source_name)
@@ -232,7 +233,7 @@ def _compare_loose_files(
     include_patterns: Iterable[str],
     extract_dir: Path | None,
     progress: ProgressCallback | None,
-) -> list[dict[str, object]]:
+) -> list[dict[str, Any]]:
     patterns = list(include_patterns)
 
     def scan(root: Path | None) -> dict[str, Path]:
@@ -253,7 +254,7 @@ def _compare_loose_files(
         progress("比较外部文件")
     old_files = scan(old_data)
     new_files = scan(new_data)
-    results: list[dict[str, object]] = []
+    results: list[dict[str, Any]] = []
     for name in sorted(set(old_files) | set(new_files), key=str.casefold):
         old_path = old_files.get(name)
         new_path = new_files.get(name)
@@ -269,7 +270,7 @@ def _compare_loose_files(
     return results
 
 
-def _count_statuses(items: list[dict[str, object]]) -> dict[str, int]:
+def _count_statuses(items: list[dict[str, Any]]) -> dict[str, int]:
     counts: dict[str, int] = {
         "added": 0,
         "removed": 0,
@@ -296,7 +297,7 @@ def compare_games(
     extract_dir: Path | str | None = None,
     convert_png: bool = False,
     progress: ProgressCallback | None = None,
-) -> dict[str, object]:
+) -> dict[str, Any]:
     """Compare two game directories without unpacking DAT archives to disk.
 
     With ``metadata_only=False`` (default), each common resource is decoded in
@@ -309,9 +310,7 @@ def compare_games(
     """
     patterns = [item.strip() for item in include_patterns if item.strip()]
     requested_packages = {
-        item.strip().lower()[:-4]
-        if item.strip().lower().endswith(".dat")
-        else item.strip().lower()
+        item.strip().lower().removesuffix(".dat")
         for item in packages
         if item.strip()
     }
@@ -331,8 +330,8 @@ def compare_games(
         package_names = [name for name in package_names if name in requested_packages]
 
     warnings: list[str] = []
-    package_reports: list[dict[str, object]] = []
-    translation_diffs: list[dict[str, object]] = []
+    package_reports: list[dict[str, Any]] = []
+    translation_diffs: list[dict[str, Any]] = []
     total_extracted_files = 0
     total_extracted_resources = 0
 
@@ -342,7 +341,7 @@ def compare_games(
         diff = _diff_translation_bytes(old_bytes, new_bytes, resource_name)
         if diff is None:
             return
-        counts: dict[str, int] = diff["counts"]  # type: ignore[assignment]
+        counts: dict[str, int] = diff["counts"]
         if not any(counts.values()):
             return
         diff["package"] = package_name
@@ -353,14 +352,16 @@ def compare_games(
     for package_index, folded in enumerate(package_names, start=1):
         old_path = old_packages.get(folded)
         new_path = new_packages.get(folded)
-        display_name = (old_path or new_path).stem  # type: ignore[union-attr]
+        package_path = old_path or new_path
+        assert package_path is not None
+        display_name = package_path.stem
         if progress is not None:
             progress(f"[{package_index}/{len(package_names)}] 比较资源包 {display_name}")
 
         old_raw: bytes | None = None
         new_raw: bytes | None = None
-        old_records: dict[str, dict[str, object]] = {}
-        new_records: dict[str, dict[str, object]] = {}
+        old_records: dict[str, PkglRecord] = {}
+        new_records: dict[str, PkglRecord] = {}
         if old_path is not None:
             old_raw, _seed, _index_size, records = read_package(old_path)
             old_records = {
@@ -376,13 +377,13 @@ def compare_games(
                 if not patterns or resource_selected(str(record["name"]), patterns)
             }
 
-        resource_results: list[dict[str, object]] = []
+        resource_results: list[dict[str, Any]] = []
         for name in sorted(set(old_records) | set(new_records), key=str.casefold):
             old_record = old_records.get(name)
             new_record = new_records.get(name)
             old_size = int(old_record["field_06"]) if old_record is not None else None
             new_size = int(new_record["field_06"]) if new_record is not None else None
-            item: dict[str, object] = {
+            item: dict[str, Any] = {
                 "name": name,
                 "old_size": old_size,
                 "new_size": new_size,
@@ -400,28 +401,32 @@ def compare_games(
             if old_record is None:
                 item["status"] = "added"
                 if can_decode_new:
+                    assert extract_root is not None
+                    assert new_raw is not None and new_record is not None
                     try:
-                        payload = _decode_record(new_raw, new_record)  # type: ignore[arg-type]
+                        payload = _decode_record(new_raw, new_record)
                     except Exception as error:  # noqa: BLE001
                         item["status"] = "error"
                         item["error"] = f"{type(error).__name__}: {error}"
                     else:
                         extracted_paths = _extract_payload(
-                            extract_root, display_name, name, payload, convert_png  # type: ignore[arg-type]
+                            extract_root, display_name, name, payload, convert_png
                         )
             elif new_record is None:
                 item["status"] = "removed"
             elif metadata_only:
                 item["status"] = "same_size" if old_size == new_size else "changed"
                 if old_size != new_size and can_decode_new:
+                    assert extract_root is not None
+                    assert new_raw is not None and new_record is not None
                     try:
-                        payload = _decode_record(new_raw, new_record)  # type: ignore[arg-type]
+                        payload = _decode_record(new_raw, new_record)
                     except Exception as error:  # noqa: BLE001
                         item["status"] = "error"
                         item["error"] = f"{type(error).__name__}: {error}"
                     else:
                         extracted_paths = _extract_payload(
-                            extract_root, display_name, name, payload, convert_png  # type: ignore[arg-type]
+                            extract_root, display_name, name, payload, convert_png
                         )
             elif old_raw is None or new_raw is None:
                 item["status"] = "error"
@@ -430,26 +435,28 @@ def compare_games(
                 item["status"] = "changed"
                 if is_msgpack:
                     try:
-                        old_bytes = _decode_record(old_raw, old_record)  # type: ignore[arg-type]
-                        new_bytes = _decode_record(new_raw, new_record)  # type: ignore[arg-type]
-                    except Exception:  # noqa: BLE001 - reported via extraction below
+                        old_bytes = _decode_record(old_raw, old_record)
+                        new_bytes = _decode_record(new_raw, new_record)
+                    except Exception:  # noqa: BLE001, S110 - reported via extraction below
                         pass
                     else:
                         record_translation_diff(display_name, name, old_bytes, new_bytes)
                 if can_decode_new:
+                    assert extract_root is not None
+                    assert new_raw is not None and new_record is not None
                     try:
-                        payload = _decode_record(new_raw, new_record)  # type: ignore[arg-type]
+                        payload = _decode_record(new_raw, new_record)
                     except Exception as error:  # noqa: BLE001
                         item["status"] = "error"
                         item["error"] = f"{type(error).__name__}: {error}"
                     else:
                         extracted_paths = _extract_payload(
-                            extract_root, display_name, name, payload, convert_png  # type: ignore[arg-type]
+                            extract_root, display_name, name, payload, convert_png
                         )
             else:
                 try:
-                    old_decoded = _decode_record(old_raw, old_record)  # type: ignore[arg-type]
-                    new_decoded = _decode_record(new_raw, new_record)  # type: ignore[arg-type]
+                    old_decoded = _decode_record(old_raw, old_record)
+                    new_decoded = _decode_record(new_raw, new_record)
                 except Exception as error:  # noqa: BLE001
                     item["status"] = "error"
                     item["error"] = f"{type(error).__name__}: {error}"
@@ -538,7 +545,7 @@ def compare_games(
     if new_files.warnings:
         warnings.extend(f"新版本: {item}" for item in new_files.warnings)
     if requested_packages:
-        found = {item["package"].casefold() for item in package_reports}  # type: ignore[index]
+        found = {item["package"].casefold() for item in package_reports}
         missing = sorted(requested_packages - found)
         if missing:
             warnings.append("未找到指定资源包: " + ", ".join(missing))
@@ -548,12 +555,12 @@ def compare_games(
         "packages_removed": sum(1 for item in package_reports if item["status"] == "removed"),
         "packages_changed": sum(1 for item in package_reports if item["status"] == "changed"),
         "packages_unchanged": sum(1 for item in package_reports if item["status"] == "unchanged"),
-        "resources_added": sum(int(item["counts"]["added"]) for item in package_reports),  # type: ignore[index]
-        "resources_removed": sum(int(item["counts"]["removed"]) for item in package_reports),  # type: ignore[index]
-        "resources_changed": sum(int(item["counts"]["changed"]) for item in package_reports),  # type: ignore[index]
-        "resources_same": sum(int(item["counts"]["same"]) for item in package_reports),  # type: ignore[index]
-        "resources_same_size": sum(int(item["counts"]["same_size"]) for item in package_reports),  # type: ignore[index]
-        "resource_errors": sum(int(item["counts"]["error"]) for item in package_reports),  # type: ignore[index]
+        "resources_added": sum(int(item["counts"]["added"]) for item in package_reports),
+        "resources_removed": sum(int(item["counts"]["removed"]) for item in package_reports),
+        "resources_changed": sum(int(item["counts"]["changed"]) for item in package_reports),
+        "resources_same": sum(int(item["counts"]["same"]) for item in package_reports),
+        "resources_same_size": sum(int(item["counts"]["same_size"]) for item in package_reports),
+        "resource_errors": sum(int(item["counts"]["error"]) for item in package_reports),
         "loose_added": sum(1 for item in loose_results if item["status"] == "added"),
         "loose_removed": sum(1 for item in loose_results if item["status"] == "removed"),
         "loose_changed": sum(1 for item in loose_results if item["status"] == "changed"),
@@ -562,10 +569,10 @@ def compare_games(
         "executable_status": executable_report["status"],
         "extracted_files": total_extracted_files,
         "extracted_resources": total_extracted_resources,
-        "translation_keys_added": sum(int(item["counts"]["keys_added"]) for item in translation_diffs),  # type: ignore[index]
-        "translation_keys_removed": sum(int(item["counts"]["keys_removed"]) for item in translation_diffs),  # type: ignore[index]
-        "translation_keys_changed": sum(int(item["counts"]["keys_changed"]) for item in translation_diffs),  # type: ignore[index]
-        "translation_cells_changed": sum(int(item["counts"]["cells_changed"]) for item in translation_diffs),  # type: ignore[index]
+        "translation_keys_added": sum(int(item["counts"]["keys_added"]) for item in translation_diffs),
+        "translation_keys_removed": sum(int(item["counts"]["keys_removed"]) for item in translation_diffs),
+        "translation_keys_changed": sum(int(item["counts"]["keys_changed"]) for item in translation_diffs),
+        "translation_cells_changed": sum(int(item["counts"]["cells_changed"]) for item in translation_diffs),
     }
     return {
         "format": "th06nc-diff-v1",
@@ -592,20 +599,22 @@ def _format_size(value: object) -> str:
     return f"{value / (1024 * 1024):.2f} MiB"
 
 
-def format_diff_summary(report: dict[str, object], *, limit: int = 30) -> str:
+def format_diff_summary(report: dict[str, Any], *, limit: int = 30) -> str:
     """Human-readable short summary of a diff report."""
-    summary: dict[str, object] = report["summary"]  # type: ignore[assignment]
+    summary: dict[str, Any] = report["summary"]
     mode = "仅元数据（大小）" if report.get("mode") == "metadata" else "内容 SHA-256"
     old = report.get("old", {})
     new = report.get("new", {})
     lines = [
         f"版本对比（{mode}）",
-        f"旧版本：{old.get('game_dir', '')}",  # type: ignore[union-attr]
-        f"新版本：{new.get('game_dir', '')}",  # type: ignore[union-attr]
+        f"旧版本：{old.get('game_dir', '')}",
+        f"新版本：{new.get('game_dir', '')}",
         "",
         "总览：",
-        f"  资源包：新增 {summary['packages_added']}，移除 {summary['packages_removed']}，"
-        f"变化 {summary['packages_changed']}，未变 {summary['packages_unchanged']}",
+        (
+            f"  资源包：新增 {summary['packages_added']}，移除 {summary['packages_removed']}，"
+            f"变化 {summary['packages_changed']}，未变 {summary['packages_unchanged']}"
+        ),
         f"  资源：新增 {summary['resources_added']}，移除 {summary['resources_removed']}，"
         f"变化 {summary['resources_changed']}，相同 {summary['resources_same']}"
         + (
@@ -623,7 +632,7 @@ def format_diff_summary(report: dict[str, object], *, limit: int = 30) -> str:
         ),
         f"  可执行文件：{summary['executable_status']}",
     ]
-    translation_diffs: list[dict[str, object]] = report.get("translation_diff", [])  # type: ignore[assignment]
+    translation_diffs: list[dict[str, Any]] = report.get("translation_diff", [])
     if translation_diffs:
         lines.append(
             f"  翻译：新增条目 {summary['translation_keys_added']}，"
@@ -640,8 +649,8 @@ def format_diff_summary(report: dict[str, object], *, limit: int = 30) -> str:
             lines.append(f"  翻译差异明细：{report['translation_report']}")
     lines.append("")
     lines.append("各资源包：")
-    for package in report.get("packages", []):  # type: ignore[union-attr]
-        counts: dict[str, int] = package["counts"]  # type: ignore[index]
+    for package in report.get("packages", []):
+        counts: dict[str, int] = package["counts"]
         detail = (
             f"  {package['package']}: {package['status']}，"
             f"新增 {counts.get('added', 0)}，移除 {counts.get('removed', 0)}，"
@@ -654,7 +663,7 @@ def format_diff_summary(report: dict[str, object], *, limit: int = 30) -> str:
         lines.append(detail)
 
     changes: list[str] = []
-    for package in report.get("packages", []):  # type: ignore[union-attr]
+    for package in report.get("packages", []):
         for item in package.get("resources", []):
             status = item.get("status")
             if status in {"same", "same_size"}:
@@ -663,7 +672,7 @@ def format_diff_summary(report: dict[str, object], *, limit: int = 30) -> str:
                 f"{package['package']} / {item['name']} [{status}] "
                 f"{_format_size(item.get('old_size'))} -> {_format_size(item.get('new_size'))}"
             )
-    for item in report.get("loose_files", []):  # type: ignore[union-attr]
+    for item in report.get("loose_files", []):
         if item.get("status") in {"same", "same_size"}:
             continue
         changes.append(
@@ -683,22 +692,22 @@ def format_diff_summary(report: dict[str, object], *, limit: int = 30) -> str:
         lines.append("")
         lines.append("翻译差异：")
         for entry in translation_diffs:
-            counts = entry["counts"]  # type: ignore[assignment]
+            counts = entry["counts"]
             lines.append(
                 f"  {entry['resource']}: 新增 {counts['keys_added']}，"
                 f"移除 {counts['keys_removed']}，修改 {counts['keys_changed']} 条"
                 f"（{counts['cells_changed']} 个语言单元格）"
             )
-            for change in entry["keys_changed"][: min(limit, 8)]:  # type: ignore[index]
-                language_names = ", ".join(change["languages"])  # type: ignore[index]
+            for change in entry["keys_changed"][: min(limit, 8)]:
+                language_names = ", ".join(change["languages"])
                 lines.append(f"    修改 {change['key']}: {language_names}")
-            added_keys: list[str] = entry["keys_added"]  # type: ignore[assignment]
+            added_keys: list[str] = entry["keys_added"]
             if added_keys:
                 sample = ", ".join(added_keys[:5])
                 extra = "" if len(added_keys) <= 5 else f" … 共 {len(added_keys)} 条"
                 lines.append(f"    新增条目示例: {sample}{extra}")
     if report.get("warnings"):
         lines.append("")
-        for warning in report["warnings"]:  # type: ignore[union-attr]
+        for warning in report["warnings"]:
             lines.append(f"提示：{warning}")
     return "\n".join(lines)

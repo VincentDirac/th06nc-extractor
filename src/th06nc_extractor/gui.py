@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import contextlib
 import copy
 import hashlib
 import io
@@ -14,13 +15,13 @@ import subprocess
 import sys
 import tempfile
 import threading
+import tkinter as tk
 import traceback
 from datetime import datetime
 from pathlib import Path
-from typing import Any
-
-import tkinter as tk
-from tkinter import filedialog, font as tkfont, messagebox, ttk
+from tkinter import filedialog, messagebox, ttk
+from tkinter import font as tkfont
+from typing import Any, ClassVar
 
 from PIL import Image, ImageDraw
 
@@ -28,18 +29,17 @@ from . import __version__
 from .config import AppConfig, default_config_path, load_config, save_config
 from .diff import compare_games, load_package_resource
 from .diff_gui import (
-    DirectoryDiffDialog,
-    DiffDetailPanel,
-    EmptyState,
-    FileDiffWindow,
     IMAGE_SUFFIXES,
     STATUS_LABELS,
+    DiffDetailPanel,
+    DirectoryDiffDialog,
+    EmptyState,
+    FileDiffWindow,
     _looks_like_image,
     _open_folder,
     _open_with_default_app,
 )
 from .discovery import discover_game, normalize_game_dir
-from .ecl import resolve_thecl
 from .errors import ConfigError, Th06Error
 from .filediff import (
     TEXT_PREVIEW_LIMIT,
@@ -49,7 +49,7 @@ from .filediff import (
     localization_map,
 )
 from .msgpack_codec import decode_bytes as decode_msgpack_bytes
-from .pipeline import ProgressEvent, run_pipeline, resolve_output_dir
+from .pipeline import ProgressEvent, resolve_output_dir, run_pipeline
 from .pkgl import read_package, safe_name
 from .resources import resource_selected
 from .textures import decode_image_bytes
@@ -107,7 +107,7 @@ def _open_in_file_manager(path: Path) -> None:
 class ResourceSelectionDialog(tk.Toplevel):
     """Modal dialog for package/resource level on-demand extraction."""
 
-    QUICK_FILTERS = [
+    QUICK_FILTERS: ClassVar[list[tuple[str, str]]] = [
         ("ECL 脚本", "*.ecl"),
         ("贴图", "*.dds"),
         ("动画", "*.anm"),
@@ -131,7 +131,8 @@ class ResourceSelectionDialog(tk.Toplevel):
         self.configure(bg=BG)
         self.geometry("860x720")
         self.minsize(760, 620)
-        self.transient(parent)
+        if isinstance(parent, (tk.Tk, tk.Toplevel)):
+            self.transient(parent)
         self.result: tuple[list[str], list[str]] | None = None
         self._package_order: list[str] = []
         self._resources: dict[str, list[str]] = {}
@@ -158,7 +159,7 @@ class ResourceSelectionDialog(tk.Toplevel):
             try:
                 _raw, _seed, _index_size, records = read_package(dat)
                 names = [str(record["name"]) for record in records]
-            except Exception as error:
+            except Exception as error:  # noqa: BLE001 - shown in the dialog log
                 names = []
                 self._load_errors.append(f"{dat.name}: {error}")
             self._package_order.append(dat.stem)
@@ -1132,10 +1133,10 @@ class DiffDialog(tk.Toplevel):
 
         # 1) Text-like resources.  MessagePack and ECL are decoded to readable
         #    text first so the comparison is line based, not byte based.
-        old_text, old_meta, old_label = self._decoded_side(
+        old_text, old_meta, _ = self._decoded_side(
             name, old_data, "（旧版本不存在）"
         )
-        new_text, new_meta, new_label = self._decoded_side(
+        new_text, new_meta, _ = self._decoded_side(
             name, new_data, "（新版本不存在）"
         )
         has_data = old_data is not None or new_data is not None
@@ -1167,7 +1168,7 @@ class DiffDialog(tk.Toplevel):
                         continue
                     try:
                         decoded = decode_msgpack_bytes(blob, name)
-                    except Exception:  # noqa: BLE001
+                    except Exception:  # noqa: BLE001, S112 - try the other side
                         continue
                     if localization_map(decoded) is not None:
                         is_localization = True
@@ -1291,7 +1292,7 @@ class DiffDialog(tk.Toplevel):
         if suffix == ".dds":
             try:
                 image = decode_image_bytes(data, suffix)
-            except Exception:  # noqa: BLE001 - fall through to raw bytes
+            except Exception:  # noqa: BLE001, S110 - fall through to raw bytes
                 pass
             else:
                 target = folder / (Path(base).stem + ".png")
@@ -1434,17 +1435,17 @@ class DiffDialog(tk.Toplevel):
         self._shown_iid = None
         summary = report.get("summary", {})
         parts = [
-            "资源：新增 {0} / 变化 {1} / 移除 {2} / 相同 {3} / 同大小 {4}".format(
-                summary.get("resources_added", 0),
-                summary.get("resources_changed", 0),
-                summary.get("resources_removed", 0),
-                summary.get("resources_same", 0),
-                summary.get("resources_same_size", 0),
+            (
+                f"资源：新增 {summary.get('resources_added', 0)} / "
+                f"变化 {summary.get('resources_changed', 0)} / "
+                f"移除 {summary.get('resources_removed', 0)} / "
+                f"相同 {summary.get('resources_same', 0)} / "
+                f"同大小 {summary.get('resources_same_size', 0)}"
             ),
-            "外部文件：新增 {0} / 变化 {1} / 移除 {2}".format(
-                summary.get("loose_added", 0),
-                summary.get("loose_changed", 0),
-                summary.get("loose_removed", 0),
+            (
+                f"外部文件：新增 {summary.get('loose_added', 0)} / "
+                f"变化 {summary.get('loose_changed', 0)} / "
+                f"移除 {summary.get('loose_removed', 0)}"
             ),
         ]
         if any(
@@ -1456,20 +1457,16 @@ class DiffDialog(tk.Toplevel):
             )
         ):
             parts.append(
-                "翻译：+{0} key / -{1} key / 修改 {2} key（{3} 个语言单元格）".format(
-                    summary.get("translation_keys_added", 0),
-                    summary.get("translation_keys_removed", 0),
-                    summary.get("translation_keys_changed", 0),
-                    summary.get("translation_cells_changed", 0),
-                )
+                f"翻译：+{summary.get('translation_keys_added', 0)} key / "
+                f"-{summary.get('translation_keys_removed', 0)} key / "
+                f"修改 {summary.get('translation_keys_changed', 0)} key"
+                f"（{summary.get('translation_cells_changed', 0)} 个语言单元格）"
             )
         self.summary_var.set(" · ".join(parts))
         self.status_var.set(
-            "对比完成：资源新增 {0} / 变化 {1} / 移除 {2}".format(
-                summary.get("resources_added", 0),
-                summary.get("resources_changed", 0),
-                summary.get("resources_removed", 0),
-            )
+            f"对比完成：资源新增 {summary.get('resources_added', 0)} / "
+            f"变化 {summary.get('resources_changed', 0)} / "
+            f"移除 {summary.get('resources_removed', 0)}"
         )
         self._set_busy(False)
         self.save_button.state(["!disabled"])
@@ -1519,7 +1516,7 @@ class DiffDialog(tk.Toplevel):
             return
         try:
             self._write_report(Path(selected))
-        except Exception as error:
+        except Exception as error:  # noqa: BLE001 - GUI boundary, shown to the user
             messagebox.showerror("保存失败", str(error), parent=self)
         else:
             self.status_var.set(f"报告已保存：{selected}")
@@ -1532,7 +1529,7 @@ class DiffDialog(tk.Toplevel):
             return
         try:
             _open_in_file_manager(self._extracted_dir)
-        except Exception as error:
+        except OSError as error:
             messagebox.showerror("无法打开目录", str(error), parent=self)
 
     def _on_close(self) -> None:
@@ -1585,7 +1582,7 @@ class ExtractorApp:
         self._running = False
         self._last_output_dir = ""
         self._status_after: str | None = None
-        self._lockable: list[tuple[tk.Widget, str]] = []
+        self._lockable: list[tuple[ttk.Widget, str]] = []
         self._scope_packages: list[str] = list(self.config.packages)
         self._scope_patterns: list[str] = list(self.config.include_patterns)
 
@@ -1639,7 +1636,7 @@ class ExtractorApp:
         clam theme).
         """
         pixels_per_inch = float(self.root.winfo_fpixels("1i") or 96)
-        size = max(16, int(round(16 * pixels_per_inch / 96)))
+        size = max(16, round(16 * pixels_per_inch / 96))
 
         def indicator(*, checked: bool, disabled: bool) -> tk.PhotoImage:
             scale = 4
@@ -2032,7 +2029,7 @@ class ExtractorApp:
                 steps *= max(1, abs(delta) // 120)
         self.canvas.yview_scroll(steps, "units")
 
-    def _new_card(self, parent: tk.Misc, title: str) -> tuple[tk.Frame, tk.Frame]:
+    def _new_card(self, parent: tk.Misc, title: str) -> tuple[tk.Frame, ttk.Frame]:
         card = tk.Frame(
             parent,
             bg=CARD,
@@ -2406,10 +2403,8 @@ class ExtractorApp:
         return config.validate()
 
     def _save_current_config_silently(self) -> None:
-        try:
+        with contextlib.suppress(OSError, ConfigError):
             save_config(self._collect_config(), self.config_path)
-        except Exception:
-            pass
 
     # ------------------------------------------------------------------ events
     def _on_game_changed(self, *_args: object) -> None:
@@ -2601,11 +2596,11 @@ class ExtractorApp:
     def _set_busy(self, busy: bool) -> None:
         for widget, kind in self._lockable:
             if busy:
-                widget.state(["disabled"])  # type: ignore[attr-defined]
+                widget.state(["disabled"])
             elif kind == "combo":
-                widget.state(["!disabled", "readonly"])  # type: ignore[attr-defined]
+                widget.state(["!disabled", "readonly"])
             else:
-                widget.state(["!disabled"])  # type: ignore[attr-defined]
+                widget.state(["!disabled"])
         self.start_button.state(["disabled"] if busy else ["!disabled"])
         self.stop_button.state(["!disabled"] if busy else ["disabled"])
 
@@ -2695,7 +2690,7 @@ class ExtractorApp:
                 cancel_event=self._cancel_event,
             )
             self._queue.put(("done", summary))
-        except Exception as error:  # includes cancellation
+        except Exception as error:  # noqa: BLE001 - forwarded to the UI; includes cancellation
             from .errors import PipelineCancelled
 
             if isinstance(error, PipelineCancelled):
@@ -2811,7 +2806,7 @@ class ExtractorApp:
                 target = resolve_output_dir(
                     config, normalize_game_dir(config.game_dir, config.data_dir)
                 )
-            except Exception:
+            except (ConfigError, Th06Error):
                 target = None
         if target is None or not target.exists():
             messagebox.showinfo(
@@ -2822,7 +2817,7 @@ class ExtractorApp:
             return
         try:
             _open_in_file_manager(target)
-        except Exception as error:
+        except OSError as error:
             messagebox.showerror("无法打开目录", str(error), parent=self.root)
 
     def _on_close(self) -> None:
@@ -2852,14 +2847,15 @@ def launch_gui(
             import ctypes
 
             ctypes.windll.shcore.SetProcessDpiAwareness(1)  # type: ignore[attr-defined]
-        except Exception:
+        except (AttributeError, OSError):
             pass
     try:
         root = tk.Tk()
     except tk.TclError as error:
         print(f"无法启动图形界面：{error}", file=sys.stderr)
         return 1
-    app = ExtractorApp(root, config_path=Path(config_path) if config_path else None, game_dir=game_dir)
+    # Keep the app instance alive for the whole mainloop.
+    _app = ExtractorApp(root, config_path=Path(config_path) if config_path else None, game_dir=game_dir)
     if smoke_test:
         root.update_idletasks()
         root.update()

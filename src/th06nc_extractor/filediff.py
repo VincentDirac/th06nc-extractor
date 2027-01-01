@@ -12,9 +12,10 @@ from __future__ import annotations
 import difflib
 import hashlib
 import json
+from collections.abc import Callable, Iterable
 from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import Any, Callable, Iterable
+from typing import Any
 
 from .diff import _localization_map
 from .ecl import format_ecl, parse_ecl
@@ -48,7 +49,7 @@ def compare_directories(
     ignore_directory_names: Iterable[str] = IGNORED_DIRECTORY_NAMES,
     metadata_only: bool = False,
     progress: ProgressCallback | None = None,
-) -> dict[str, object]:
+) -> dict[str, Any]:
     """Compare two directories recursively without unpacking anything.
 
     Files are matched by relative POSIX path.  In content mode files are
@@ -89,16 +90,18 @@ def compare_directories(
     new_files = scan(new_root)
 
     all_names = sorted(set(old_files) | set(new_files), key=str.casefold)
-    results: list[dict[str, object]] = []
+    results: list[dict[str, Any]] = []
     for index, name in enumerate(all_names, start=1):
         if progress is not None and (index == 1 or index % 20 == 0 or index == len(all_names)):
             progress(f"比较文件 [{index}/{len(all_names)}] {name}")
         old_path = old_files.get(name)
         new_path = new_files.get(name)
-        item: dict[str, object] = {
+        old_size = old_path.stat().st_size if old_path else None
+        new_size = new_path.stat().st_size if new_path else None
+        item: dict[str, Any] = {
             "path": name,
-            "old_size": old_path.stat().st_size if old_path else None,
-            "new_size": new_path.stat().st_size if new_path else None,
+            "old_size": old_size,
+            "new_size": new_size,
             "old_sha256": None,
             "new_sha256": None,
         }
@@ -107,8 +110,7 @@ def compare_directories(
         elif new_path is None:
             item["status"] = "removed"
         else:
-            old_size = int(item["old_size"])  # type: ignore[arg-type]
-            new_size = int(item["new_size"])  # type: ignore[arg-type]
+            assert old_size is not None and new_size is not None
             if metadata_only:
                 item["status"] = "same_size" if old_size == new_size else "changed"
             else:
@@ -196,7 +198,7 @@ class DiffRow:
     old_text: str
     new_text: str
 
-    def to_dict(self) -> dict[str, object]:
+    def to_dict(self) -> dict[str, Any]:
         return asdict(self)
 
 
@@ -315,7 +317,7 @@ def decode_resource_text(name: str, data: bytes) -> tuple[str | None, str]:
     if suffix == ".msgpack":
         try:
             value = decode_msgpack_bytes(data, name)
-        except Exception:  # noqa: BLE001 - fall back to plain text/binary checks
+        except Exception:  # noqa: BLE001, S110 - fall back to plain text/binary checks
             pass
         else:
             if localization_map(value) is not None:
@@ -324,7 +326,7 @@ def decode_resource_text(name: str, data: bytes) -> tuple[str | None, str]:
     if suffix == ".ecl":
         try:
             eclipse = parse_ecl(data)
-        except Exception:  # noqa: BLE001 - invalid ECL will be treated as binary
+        except Exception:  # noqa: BLE001, S110 - invalid ECL will be treated as binary
             pass
         else:
             return format_ecl(eclipse, name), "ECL（内置反汇编）"

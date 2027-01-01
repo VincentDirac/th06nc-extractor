@@ -10,6 +10,13 @@ from PIL import Image
 tk = pytest.importorskip("tkinter")
 
 
+def _tree_values(tree, iid: str):
+    """Return a Treeview row's values as a tuple (Tk yields tuple | "")."""
+    values = tree.item(iid, "values")
+    assert isinstance(values, tuple)
+    return values
+
+
 @pytest.fixture
 def tk_root():
     try:
@@ -49,7 +56,7 @@ def test_diff_dialog_render_and_save_report(tk_root, synthetic_game, tmp_path):
         assert dialog.result_card.grid_info() == {}
         assert dialog.detail.prev_button.cget("style") == "Tool.TButton"
         assert all(dialog.wm_resizable())
-        assert not dialog.transient()
+        assert dialog.transient() == ""
         dialog._toggle_settings()
         assert dialog.form_card.grid_info() == {}
         assert dialog.collapse_button.cget("text") == "展开设置"
@@ -80,12 +87,14 @@ def test_diff_dialog_render_and_save_report(tk_root, synthetic_game, tmp_path):
         # Same-sized resources are hidden by default; toggling shows them.
         dialog.show_same_var.set(True)
         dialog._on_toggle_same()
-        values = [dialog.tree.item(iid, "values") for iid in dialog.tree.get_children()]
-        assert any("localization.msgpack" in value[1] for value in values)
+        assert any(
+            "localization.msgpack" in _tree_values(dialog.tree, iid)[1]
+            for iid in dialog.tree.get_children()
+        )
         target = next(
             iid
             for iid in dialog.tree.get_children()
-            if "localization.msgpack" in dialog.tree.item(iid, "values")[1]
+            if "localization.msgpack" in _tree_values(dialog.tree, iid)[1]
         )
         dialog._show_iid(target)
         assert dialog.detail._text_diff is not None
@@ -133,6 +142,7 @@ def test_resource_selection_dialog(tk_root, synthetic_game, tmp_path):
         assert dialog._package_order == ["th06CM"]
         assert dialog._selected == {"th06CM"}
         values = dialog.tree.item("th06CM", "values")
+        assert isinstance(values, tuple)
         assert values[0] == "☑"
         assert values[2] == "1"  # matched by *.ecl
         assert values[3] == "5"  # total in package
@@ -142,12 +152,16 @@ def test_resource_selection_dialog(tk_root, synthetic_game, tmp_path):
 
         dialog._pattern_var.set("!*.dds")
         tk_root.update_idletasks()
-        assert dialog.tree.item("th06CM", "values")[2] == "4"
+        values = dialog.tree.item("th06CM", "values")
+        assert isinstance(values, tuple)
+        assert values[2] == "4"
         assert dialog.preview.size() == 4
 
         dialog._select_none()
         assert dialog._selected == set()
-        assert dialog.tree.item("th06CM", "values")[0] == "☐"
+        values = dialog.tree.item("th06CM", "values")
+        assert isinstance(values, tuple)
+        assert values[0] == "☐"
         assert dialog.preview.size() == 0
         dialog._select_all()
         assert dialog._selected == {"th06CM"}
@@ -178,7 +192,9 @@ def test_resource_selection_dialog_explicit_all_packages(tk_root, synthetic_game
     try:
         tk_root.update_idletasks()
         assert dialog._selected == {"th06CM"}
-        assert dialog.tree.item("th06CM", "values")[2] == "5"
+        values = dialog.tree.item("th06CM", "values")
+        assert isinstance(values, tuple)
+        assert values[2] == "5"
         dialog._confirm()
         assert dialog.result == ([], [])
     finally:
@@ -192,21 +208,19 @@ def test_resource_selection_dialog_explicit_all_packages(tk_root, synthetic_game
 def test_diff_dialog_shows_decoded_localization_json(
     tk_root, synthetic_game, tmp_path
 ):
-    import msgpack
+    from helpers import RESOURCE_CONTENTS, build_pkgl, pack_msgpack
 
-    from helpers import RESOURCE_CONTENTS, build_pkgl
     from th06nc_extractor.diff import compare_games
     from th06nc_extractor.gui import DiffDialog
 
     new_game = tmp_path / "new" / "game"
     shutil.copytree(synthetic_game.game_dir, new_game)
     resources = dict(RESOURCE_CONTENTS)
-    resources["localization.msgpack"] = msgpack.packb(
+    resources["localization.msgpack"] = pack_msgpack(
         {
             "greeting": {"ja": "こんにちは", "zh-CN": "您好"},
             "extra": {"ja": "追加", "zh-CN": "新增"},
-        },
-        use_bin_type=True,
+        }
     )
     build_pkgl(new_game / "data" / "th06CM.dat", resources)
     report = compare_games(
@@ -224,7 +238,9 @@ def test_diff_dialog_shows_decoded_localization_json(
         tk_root.update_idletasks()
         children = dialog.tree.get_children()
         assert len(children) == 1
-        assert "localization.msgpack" in dialog.tree.item(children[0], "values")[1]
+        row_values = dialog.tree.item(children[0], "values")
+        assert isinstance(row_values, tuple)
+        assert "localization.msgpack" in row_values[1]
         text_diff = dialog.detail._text_diff
         assert text_diff is not None
         assert "规范 JSON" in dialog.detail.meta_var.get()
@@ -234,6 +250,7 @@ def test_diff_dialog_shows_decoded_localization_json(
         assert "新增" in new_text
         assert '"greeting"' in new_text and '"extra"' in new_text
 
+        assert dialog._current_row is not None
         materialized = dialog._materialize_row(dialog._current_row, "new")
         assert materialized is not None
         assert materialized.suffix == ".json"
@@ -288,7 +305,7 @@ def test_directory_diff_dialog_line_diff_and_image_preview(tk_root, tmp_path):
     assert dialog.empty_card.grid_info() != {}
     assert dialog.result_card.grid_info() == {}
     assert all(dialog.wm_resizable())
-    assert not dialog.transient()
+    assert dialog.transient() == ""
     try:
         dialog._toggle_settings()
         assert dialog.form_card.grid_info() == {}
@@ -298,7 +315,9 @@ def test_directory_diff_dialog_line_diff_and_image_preview(tk_root, tmp_path):
         tk_root.update_idletasks()
         assert dialog.empty_card.grid_info() == {}
         assert dialog.result_card.grid_info() != {}
-        values = [dialog.tree.item(iid, "values") for iid in dialog.tree.get_children()]
+        values = [
+            _tree_values(dialog.tree, iid) for iid in dialog.tree.get_children()
+        ]
         assert [value[1] for value in values] == [
             "bin.dat",
             "loc/localization_ja_zh-CN.csv",
@@ -309,7 +328,7 @@ def test_directory_diff_dialog_line_diff_and_image_preview(tk_root, tmp_path):
         csv_iid = next(
             iid
             for iid in dialog.tree.get_children()
-            if dialog.tree.item(iid, "values")[1].endswith(".csv")
+            if _tree_values(dialog.tree, iid)[1].endswith(".csv")
         )
         dialog._show_iid(csv_iid)
         text_diff = dialog.detail._text_diff
@@ -326,7 +345,7 @@ def test_directory_diff_dialog_line_diff_and_image_preview(tk_root, tmp_path):
         image_iid = next(
             iid
             for iid in dialog.tree.get_children()
-            if dialog.tree.item(iid, "values")[1].endswith(".png")
+            if _tree_values(dialog.tree, iid)[1].endswith(".png")
         )
         dialog._show_iid(image_iid)
         tk_root.update_idletasks()
@@ -426,7 +445,7 @@ def test_directory_diff_popout_file_window(tk_root, tmp_path):
         window = windows[0]
         assert window.title().startswith("文件对比 - x.json")
         assert all(window.wm_resizable())
-        assert not window.transient()
+        assert window.transient() == ""
         text_diff = window.detail._text_diff
         assert text_diff is not None
         assert '"a": 1' in text_diff.left_content.get("1.0", "end")

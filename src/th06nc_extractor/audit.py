@@ -34,7 +34,7 @@ def _relative_path(value: str) -> Path:
     return Path(*PurePosixPath(value.replace("\\", "/")).parts)
 
 
-def dat_audit(resources_dir: Path, manifests_dir: Path) -> dict[str, object]:
+def dat_audit(resources_dir: Path, manifests_dir: Path) -> dict[str, Any]:
     reports = _manifest_reports(manifests_dir)
     packages: list[str] = []
     records: list[dict[str, Any]] = []
@@ -46,7 +46,7 @@ def dat_audit(resources_dir: Path, manifests_dir: Path) -> dict[str, object]:
             records.append(record)
 
     missing: list[str] = []
-    size_mismatches: list[dict[str, object]] = []
+    size_mismatches: list[dict[str, Any]] = []
     errors: list[str] = []
     extension_counts: Counter[str] = Counter()
     expected_source: set[Path] = set()
@@ -119,7 +119,7 @@ def dat_resource_names(manifests_dir: Path) -> set[str]:
 
 def exe_audit(
     exe_manifest: Path | None, manifests_dir: Path, game_dir: Path
-) -> dict[str, object]:
+) -> dict[str, Any]:
     if exe_manifest is None or not exe_manifest.is_file():
         return {"collected": False, "unresolved": [], "legacy_unresolved": []}
     report = json.loads(exe_manifest.read_text(encoding="utf-8"))
@@ -182,7 +182,7 @@ def run_audit(
     manifests_dir: Path,
     game_dir: Path,
     exe_manifest: Path | None = None,
-) -> dict[str, object]:
+) -> dict[str, Any]:
     dat = dat_audit(resources_dir, manifests_dir)
     exe = exe_audit(exe_manifest, manifests_dir, game_dir)
     problems = (

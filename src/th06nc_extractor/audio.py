@@ -54,7 +54,7 @@ def _make_crc_table() -> tuple[int, ...]:
 _OGG_CRC_TABLE = _make_crc_table()
 
 
-def ogg_crc32(data: bytes, crc: int = 0) -> int:
+def ogg_crc32(data: bytes | bytearray, crc: int = 0) -> int:
     """Ogg's CRC32 (poly 0x04C11DB7, MSB-first, no reflection/final xor)."""
     table = _OGG_CRC_TABLE
     for byte in data:
@@ -216,14 +216,13 @@ def decode_bgm_file(source: Path, destination: Path) -> AudioResult:
             ogg = data
             decoder = "ogg-passthrough"
             packets = 0
-            samples = 0
             duration = 0.0
         else:
             serial = binascii.crc32(source.stem.encode("utf-8")) & 0xFFFFFFFF
             if serial == 0:
                 serial = 1
             packets_list = extract_bgm_packets(data)
-            ogg, samples, duration = build_ogg_opus(packets_list, serial=serial)
+            ogg, _samples, duration = build_ogg_opus(packets_list, serial=serial)
             decoder = "th06nc-bgm"
             packets = len(packets_list)
         destination.parent.mkdir(parents=True, exist_ok=True)
@@ -234,7 +233,7 @@ def decode_bgm_file(source: Path, destination: Path) -> AudioResult:
         finally:
             if temporary.exists():
                 temporary.unlink(missing_ok=True)
-    except Exception as error:
+    except Exception as error:  # noqa: BLE001 - surfaced as a per-file failure
         return AudioResult(
             source_text, output_text, False, error=f"{type(error).__name__}: {error}"
         )

@@ -16,8 +16,8 @@ import sys
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
-from PIL import Image
 import texture2ddecoder
+from PIL import Image
 
 DDS_MAGIC = b"DDS "
 DX10_HEADER_SIZE = 148
@@ -301,6 +301,7 @@ def _run_ffmpeg(
             encoding="utf-8",
             errors="replace",
             creationflags=creation_flags,
+            check=False,
         )
     except OSError as error:
         return False, f"无法启动 FFmpeg: {error}"
@@ -351,7 +352,7 @@ def convert_dds(
             image, decoder = _decode_native_image(data, layout)
             _save_png_atomic(image, destination)
             return TextureResult(source_text, output_text, True, decoder=decoder)
-        except Exception as error:
+        except Exception as error:  # noqa: BLE001 - surfaced as a per-file decode failure
             return TextureResult(
                 source_text,
                 output_text,

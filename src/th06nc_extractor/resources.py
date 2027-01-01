@@ -9,8 +9,8 @@ from __future__ import annotations
 
 import fnmatch
 import re
+from collections.abc import Iterable, Mapping
 from pathlib import Path
-from typing import Iterable, Mapping
 
 UNKNOWN_CATEGORY = "other"
 
@@ -84,8 +84,7 @@ def resource_relative_path(
 def _pattern_matches(pattern: str, resource_name: str) -> bool:
     normalized_name = resource_name.replace("\\", "/").lstrip("/").lower()
     normalized_pattern = pattern.replace("\\", "/").strip().lower()
-    if normalized_pattern.startswith("data/"):
-        normalized_pattern = normalized_pattern[5:]
+    normalized_pattern = normalized_pattern.removeprefix("data/")
     if not normalized_pattern:
         return False
     basename = normalized_name.rsplit("/", 1)[-1]

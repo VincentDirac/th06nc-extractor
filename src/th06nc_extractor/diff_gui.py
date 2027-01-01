@@ -9,19 +9,19 @@ import subprocess
 import sys
 import tempfile
 import threading
-from pathlib import Path
-from typing import Any, Callable
-
 import tkinter as tk
-from tkinter import filedialog, font as tkfont, messagebox, ttk
+from collections.abc import Callable
+from pathlib import Path
+from tkinter import filedialog, messagebox, ttk
+from tkinter import font as tkfont
+from typing import Any
 
 from PIL import Image, ImageDraw, ImageTk
 
 from .errors import Th06Error
 from .filediff import (
-    DiffRow,
     TEXT_PREVIEW_LIMIT,
-    canonical_json_text,
+    DiffRow,
     change_block_starts,
     compare_directories,
     decode_text,
@@ -87,9 +87,7 @@ def _looks_like_image(data: bytes) -> bool:
         return True
     if data.startswith(b"BM"):
         return True
-    if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
-        return True
-    return False
+    return data[:4] == b"RIFF" and data[8:12] == b"WEBP"
 
 
 def _make_compare_icon(size: int = 64) -> Image.Image:
@@ -405,7 +403,7 @@ class SideBySideTextDiff(tk.Frame):
         for widget in self._texts:
             widget.yview(*args)
 
-    def _on_yscroll(self, first: str, last: str) -> None:
+    def _on_yscroll(self, first: float, last: float) -> None:
         self._vbar.set(first, last)
 
     def _scroll_units(self, units: int) -> None:
@@ -832,7 +830,7 @@ class DirectoryDiffDialog(tk.Toplevel):
         self.metadata_only_var = tk.BooleanVar(value=False)
         self.show_same_var = tk.BooleanVar(value=False)
 
-        self._form_entries: list[tuple[tk.Widget, str]] = []
+        self._form_entries: list[tuple[ttk.Widget, str]] = []
         self._build()
         self.protocol("WM_DELETE_WINDOW", self._on_close)
 
@@ -1341,12 +1339,17 @@ class DirectoryDiffDialog(tk.Toplevel):
         old_exists = old_path is not None and old_path.is_file()
         new_exists = new_path is not None and new_path.is_file()
 
-        open_left = (lambda p=old_path: self._open_external(p)) if old_exists else None
-        open_right = (lambda p=new_path: self._open_external(p)) if new_exists else None
-        location_path = new_path if new_exists else (old_path if old_exists else None)
-        open_location = (
-            (lambda p=location_path: self._open_location(p)) if location_path else None
-        )
+        open_left: Callable[[], None] | None = None
+        if old_path is not None and old_exists:
+            open_left = lambda p=old_path: self._open_external(p)
+        open_right: Callable[[], None] | None = None
+        if new_path is not None and new_exists:
+            open_right = lambda p=new_path: self._open_external(p)
+        open_location: Callable[[], None] | None = None
+        if new_path is not None and new_exists:
+            open_location = lambda p=new_path: self._open_location(p)
+        elif old_path is not None and old_exists:
+            open_location = lambda p=old_path: self._open_location(p)
 
         old_bytes = self._read_file(old_path) if old_exists else None
         new_bytes = self._read_file(new_path) if new_exists else None

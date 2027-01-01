@@ -4,16 +4,16 @@ import json
 import shutil
 from pathlib import Path
 
-import msgpack
-from PIL import Image
-
 from helpers import (
     RESOURCE_CONTENTS,
     build_pkgl,
     create_synthetic_game,
     make_bgm_container,
     make_dds_bgra,
+    pack_msgpack,
 )
+from PIL import Image
+
 from th06nc_extractor.cli import main
 from th06nc_extractor.diff import compare_games, format_diff_summary
 
@@ -189,10 +189,10 @@ def test_diff_localization_structured(tmp_path):
         "new": {"ja": "新しい", "zh-CN": "新的"},
     }
     resources = dict(RESOURCE_CONTENTS)
-    resources["localization.msgpack"] = msgpack.packb(new_loc, use_bin_type=True)
+    resources["localization.msgpack"] = pack_msgpack(new_loc)
     build_pkgl(new_game / "data" / "th06CM.dat", resources)
     old_resources = dict(RESOURCE_CONTENTS)
-    old_resources["localization.msgpack"] = msgpack.packb(old_loc, use_bin_type=True)
+    old_resources["localization.msgpack"] = pack_msgpack(old_loc)
     build_pkgl(old.package_path, old_resources)
 
     extract = tmp_path / "loc-changed"
@@ -241,14 +241,14 @@ def test_diff_localization_same_size_and_metadata_mode(tmp_path):
     shutil.copytree(old_game, new_game)
     old_loc = {"k": {"ja": "あ", "zh-CN": "你好"}}
     new_loc = {"k": {"ja": "あ", "zh-CN": "您好"}}
-    assert len(msgpack.packb(old_loc, use_bin_type=True)) == len(
-        msgpack.packb(new_loc, use_bin_type=True)
+    assert len(pack_msgpack(old_loc)) == len(
+        pack_msgpack(new_loc)
     )
     old_resources = dict(RESOURCE_CONTENTS)
-    old_resources["localization.msgpack"] = msgpack.packb(old_loc, use_bin_type=True)
+    old_resources["localization.msgpack"] = pack_msgpack(old_loc)
     build_pkgl(old_game / "data" / "th06CM.dat", old_resources)
     new_resources = dict(RESOURCE_CONTENTS)
-    new_resources["localization.msgpack"] = msgpack.packb(new_loc, use_bin_type=True)
+    new_resources["localization.msgpack"] = pack_msgpack(new_loc)
     build_pkgl(new_game / "data" / "th06CM.dat", new_resources)
 
     content = compare_games(
@@ -301,6 +301,7 @@ def test_diff_extract_dds_png(tmp_path):
 
 def test_diff_missing_directory_raises(tmp_path):
     import pytest
+
     from th06nc_extractor.errors import Th06Error
 
     old = create_synthetic_game(tmp_path / "old")

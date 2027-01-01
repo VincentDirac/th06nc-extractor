@@ -4,8 +4,8 @@ import json
 import struct
 
 import pytest
-
 from helpers import make_ecl_bytes
+
 from th06nc_extractor.ecl import (
     TH06_GLOBAL_VAR_NAMES,
     TH06_INSTRUCTION_NAMES,

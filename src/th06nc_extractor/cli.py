@@ -5,8 +5,9 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+from collections.abc import Callable
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any
 
 from . import __version__
 from .config import (
@@ -17,8 +18,8 @@ from .config import (
     save_config,
     update_config_values,
 )
-from .discovery import discover_game
 from .diff import compare_games, format_diff_summary
+from .discovery import discover_game
 from .ecl import resolve_thecl
 from .errors import Th06Error
 from .pipeline import ProgressEvent, run_pipeline
@@ -41,7 +42,7 @@ def _print_json(data: Any) -> None:
     print(json.dumps(data, ensure_ascii=False, indent=2))
 
 
-def _format_summary(summary: dict[str, object]) -> str:
+def _format_summary(summary: dict[str, Any]) -> str:
     if summary.get("status") == "dry-run":
         game = summary.get("game", {})
         lines = [
@@ -56,7 +57,7 @@ def _format_summary(summary: dict[str, object]) -> str:
             lines.append(f"提示：{warning}")
         return "\n".join(lines)
 
-    steps: dict[str, Any] = summary.get("steps", {})  # type: ignore[assignment]
+    steps: dict[str, Any] = summary.get("steps", {})
     status_text = "正常" if summary.get("status") == "ok" else "存在问题"
     packages = steps.get("packages", [])
     written_packages = sum(int(item.get("written", 0)) for item in packages)
@@ -73,7 +74,7 @@ def _format_summary(summary: dict[str, object]) -> str:
     audit = steps.get("audit", {})
     lines = [
         f"处理完成（{status_text}），用时 {summary.get('duration_seconds', 0)} 秒",
-        f"游戏目录：{summary.get('game', {}).get('game_dir', '')}",  # type: ignore[union-attr]
+        f"游戏目录：{summary.get('game', {}).get('game_dir', '')}",
         f"输出目录：{summary.get('output_dir', '')}",
         f"资源包：{len(packages)} 个，写入 {written_packages}/{selected_packages} 个选中资源",
         (
@@ -82,20 +83,28 @@ def _format_summary(summary: dict[str, object]) -> str:
             else "EXE 清单：未启用"
         ),
         f"MessagePack：成功 {msgpack.get('decoded', 0)}，失败 {msgpack.get('failed', 0)}",
-        f"本地化：{len(localization.get('languages', {}))} 种语言，"
-        f"对照表 {localization.get('table_rows', 0)} 行",
-        f"ECL 解析：成功 {ecl.get('parsed', 0)}，失败 {ecl.get('failed', 0)}"
-        + (
-            f"，thecl.exe 参考输出 {ecl.get('thecl_used', 0)}"
-            if ecl.get("thecl_path")
-            else ""
+        (
+            f"本地化：{len(localization.get('languages', {}))} 种语言，"
+            f"对照表 {localization.get('table_rows', 0)} 行"
         ),
-        f"BGM 音频：成功 {audio.get('converted', 0)}，"
-        f"跳过 {audio.get('skipped', 0)}，失败 {audio.get('failed', 0)}",
-        f"PNG 贴图：成功 {textures.get('converted', 0)}，"
-        f"跳过 {textures.get('skipped', 0)}，失败 {textures.get('failed', 0)}",
+        (
+            f"ECL 解析：成功 {ecl.get('parsed', 0)}，失败 {ecl.get('failed', 0)}"
+            + (
+                f"，thecl.exe 参考输出 {ecl.get('thecl_used', 0)}"
+                if ecl.get("thecl_path")
+                else ""
+            )
+        ),
+        (
+            f"BGM 音频：成功 {audio.get('converted', 0)}，"
+            f"跳过 {audio.get('skipped', 0)}，失败 {audio.get('failed', 0)}"
+        ),
+        (
+            f"PNG 贴图：成功 {textures.get('converted', 0)}，"
+            f"跳过 {textures.get('skipped', 0)}，失败 {textures.get('failed', 0)}"
+        ),
         f"完整性校验：{'通过' if audit.get('status') == 'ok' else '发现问题'}",
-        f"报告：{summary.get('reports', {}).get('run', '')}",  # type: ignore[union-attr]
+        f"报告：{summary.get('reports', {}).get('run', '')}",
     ]
     for issue in summary.get("issues", []):
         lines.append(f"  ! {issue}")
@@ -267,9 +276,12 @@ def _handle_run(args: argparse.Namespace) -> int:
     config = _apply_run_overrides(config, args)
     progress_callback: Callable[[ProgressEvent], None] | None = None
     if not args.json:
-        def progress_callback(event: ProgressEvent) -> None:
+
+        def _print_event(event: ProgressEvent) -> None:
             if event.log:
                 print(event.message, flush=True)
+
+        progress_callback = _print_event
     summary = run_pipeline(
         config, progress=progress_callback, dry_run=args.dry_run
     )
@@ -373,7 +385,7 @@ def _handle_diff(args: argparse.Namespace) -> int:
     ]
     progress: Callable[[str], None] | None = None
     if not args.json:
-        progress = lambda message: print(message, file=sys.stderr, flush=True)  # noqa: E731
+        progress = lambda message: print(message, file=sys.stderr, flush=True)
     report = compare_games(
         args.old,
         args.new,

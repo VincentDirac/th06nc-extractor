@@ -1,14 +1,13 @@
 from __future__ import annotations
 
 import json
-from pathlib import Path
 
 from helpers import (
     RESOURCE_CONTENTS,
-    create_synthetic_game,
     make_ecl_bytes,
     make_localization_msgpack,
 )
+
 from th06nc_extractor.diff import load_package_resource
 from th06nc_extractor.filediff import (
     canonical_json_text,
@@ -129,6 +128,7 @@ def test_resource_text_decoding_and_localization_helpers():
 
     text, label = decode_resource_text("localization.msgpack", data)
     assert label == "本地化表（解码为规范 JSON）"
+    assert text is not None
     parsed = json.loads(text)
     assert list(parsed) == ["greeting", "only_ja"]
     assert parsed["greeting"]["zh-CN"] == "你好"
@@ -138,11 +138,13 @@ def test_resource_text_decoding_and_localization_helpers():
         "other.msgpack", __import__("msgpack").packb({"b": 1, "a": 2})
     )
     assert non_loc_label == "MessagePack（解码为规范 JSON）"
+    assert non_loc_text is not None
     assert non_loc_text.index('"a"') < non_loc_text.index('"b"')
     assert '"a": 2' in non_loc_text
 
     asm, ecl_label = decode_resource_text("ecldata.ecl", make_ecl_bytes())
     assert ecl_label == "ECL（内置反汇编）"
+    assert asm is not None
     assert "set_int" in asm and "Sub0" in asm
 
     plain, plain_label = decode_resource_text("readme.txt", b"hello\n")

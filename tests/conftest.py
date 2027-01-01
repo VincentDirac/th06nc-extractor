@@ -7,7 +7,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from helpers import SyntheticGame, create_synthetic_game  # noqa: E402
+from helpers import SyntheticGame, create_synthetic_game
 
 
 @pytest.fixture(scope="session")

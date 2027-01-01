@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Iterable
+from typing import Any
 
 PKGL_MAGIC = b"PKGL"
 
@@ -26,7 +27,7 @@ class GameFiles:
     def has_game_assets(self) -> bool:
         return bool(self.packages) or self.exe_path is not None
 
-    def to_dict(self) -> dict[str, object]:
+    def to_dict(self) -> dict[str, Any]:
         return {
             "game_dir": str(self.game_dir),
             "executable": str(self.exe_path) if self.exe_path else None,

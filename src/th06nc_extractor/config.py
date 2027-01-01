@@ -55,7 +55,7 @@ class AppConfig:
         return tuple(item.name for item in fields(cls))
 
     @classmethod
-    def from_dict(cls, data: dict[str, Any]) -> "AppConfig":
+    def from_dict(cls, data: dict[str, Any]) -> AppConfig:
         if not isinstance(data, dict):
             raise ConfigError("配置文件顶层必须是 TOML 表")
         known = set(cls.field_names())
@@ -77,19 +77,21 @@ class AppConfig:
                 ):
                     raise ConfigError(f"配置项 {key} 必须是字符串列表")
                 value = [item.strip() for item in value if item.strip()]
-            elif key == "category_overrides":
-                if not isinstance(value, dict) or not all(
+            elif key == "category_overrides" and (
+                not isinstance(value, dict)
+                or not all(
                     isinstance(k, str) and isinstance(v, str)
                     for k, v in value.items()
-                ):
-                    raise ConfigError("配置项 category_overrides 必须是字符串映射表")
+                )
+            ):
+                raise ConfigError("配置项 category_overrides 必须是字符串映射表")
             setattr(config, key, value)
         return config.validate()
 
     def to_dict(self) -> dict[str, Any]:
         return {name: copy.deepcopy(getattr(self, name)) for name in self.field_names()}
 
-    def validate(self) -> "AppConfig":
+    def validate(self) -> AppConfig:
         if self.layout not in VALID_LAYOUTS:
             raise ConfigError(
                 f"layout 必须是 {' 或 '.join(VALID_LAYOUTS)}，当前为 {self.layout!r}"

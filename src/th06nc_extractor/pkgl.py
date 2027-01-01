@@ -6,8 +6,9 @@ import json
 import re
 import struct
 import zlib
+from collections.abc import Iterable, Mapping
 from pathlib import Path
-from typing import Iterable, Mapping
+from typing import Any, NotRequired, TypedDict
 
 import zstandard
 
@@ -16,6 +17,22 @@ from .resources import resource_relative_path, resource_selected
 MASK64 = (1 << 64) - 1
 SAFE_NAME = re.compile(r"[^A-Za-z0-9_.-]+")
 ZSTD_MAGIC = b"\x28\xb5\x2f\xfd"
+
+
+class PkglRecord(TypedDict):
+    """One entry of a PKGL package index (plus extraction annotations)."""
+
+    index_offset: int
+    flags: int
+    seed: int
+    field_06: int
+    size: int
+    offset: int
+    name: str
+    selected: NotRequired[bool]
+    output: NotRequired[str]
+    decoded_size: NotRequired[int]
+    error: NotRequired[str]
 
 
 def mix(value: int) -> int:
@@ -72,8 +89,8 @@ def decode_u64_field(data: bytes, offset: int) -> int:
     return int.from_bytes(bytes(data[index] for index in order), "big")
 
 
-def parse_index(index: bytes) -> list[dict[str, object]]:
-    records: list[dict[str, object]] = []
+def parse_index(index: bytes) -> list[PkglRecord]:
+    records: list[PkglRecord] = []
     cursor = 0
     while cursor + 0x20 <= len(index):
         record = index[cursor : cursor + 0x20]
@@ -110,7 +127,7 @@ def safe_name(name: str, fallback: str) -> Path:
     return Path(*parts) if parts else Path(fallback)
 
 
-def read_package(dat: Path) -> tuple[bytes, int, int, list[dict[str, object]]]:
+def read_package(dat: Path) -> tuple[bytes, int, int, list[PkglRecord]]:
     raw = dat.read_bytes()
     if raw[:4] != b"PKGL":
         raise ValueError(f"{dat} 不是 PKGL 文件")
@@ -137,7 +154,7 @@ def extract_package(
     category_overrides: Mapping[str, str] | None = None,
     include_patterns: Iterable[str] = (),
     manifest_path: Path | None = None,
-) -> dict[str, object]:
+) -> dict[str, Any]:
     """Decode one DAT package directly into its final (category) location.
 
     ``include_patterns`` selects a subset of resources; unselected records are
@@ -148,7 +165,7 @@ def extract_package(
     patterns = [pattern.strip() for pattern in include_patterns if pattern.strip()]
     raw, package_seed, index_size, records = read_package(dat)
     resources_dir.mkdir(parents=True, exist_ok=True)
-    manifest: list[dict[str, object]] = []
+    manifest: list[PkglRecord] = []
     written = 0
     selected_count = 0
     skipped_by_filter = 0
@@ -179,7 +196,7 @@ def extract_package(
             destination = resources_dir / relative_output
             destination.parent.mkdir(parents=True, exist_ok=True)
             destination.write_bytes(decoded)
-        except Exception as error:  # keep going so one bad record doesn't lose a package
+        except Exception as error:  # noqa: BLE001 - keep going so one bad record does not lose a package
             record["error"] = f"{type(error).__name__}: {error}"
             manifest.append(record)
             continue
@@ -188,7 +205,7 @@ def extract_package(
         manifest.append(record)
         written += 1
 
-    report: dict[str, object] = {
+    report: dict[str, Any] = {
         "package": package_name,
         "source": dat.name,
         "package_seed": package_seed,

@@ -581,8 +581,8 @@ def _quote_string(value: str) -> str:
     return f'"{escaped}"'
 
 
-def _decode_register(type_char: str, value: int | float) -> tuple[str, str | None, str]:
-    numeric = int(math.floor(value)) if isinstance(value, float) else value
+def _decode_register(type_char: str, value: float) -> tuple[str, str | None, str]:
+    numeric = math.floor(value) if isinstance(value, float) else value
     name = TH06_GLOBAL_VAR_NAMES.get(numeric)
     if name is None:
         if isinstance(value, float):
@@ -1128,6 +1128,7 @@ def _invoke_thecl(
             errors="replace",
             timeout=90,
             creationflags=creation_flags,
+            check=False,
         )
     except (OSError, subprocess.TimeoutExpired) as error:
         return False, str(error)

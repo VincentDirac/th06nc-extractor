@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 from threading import Event
+from typing import Any
 
 import pytest
 
@@ -13,18 +14,18 @@ from th06nc_extractor.pipeline import iter_package_resources, run_pipeline
 
 
 def _base_config(synthetic_game, output_dir: Path, **overrides) -> AppConfig:
-    values = dict(
-        game_dir=str(synthetic_game.game_dir),
-        output_dir=str(output_dir),
-        collect_exe_resources=True,
-        decode_msgpack=True,
-        localization_tables=True,
-        parse_ecl=True,
-        use_thecl=False,
-        convert_textures=True,
-        skip_existing_textures=True,
-        clean_output=False,
-    )
+    values: dict[str, Any] = {
+        "game_dir": str(synthetic_game.game_dir),
+        "output_dir": str(output_dir),
+        "collect_exe_resources": True,
+        "decode_msgpack": True,
+        "localization_tables": True,
+        "parse_ecl": True,
+        "use_thecl": False,
+        "convert_textures": True,
+        "skip_existing_textures": True,
+        "clean_output": False,
+    }
     values.update(overrides)
     return AppConfig(**values).validate()
 
