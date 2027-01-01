@@ -7,7 +7,7 @@
 - **统一的输出目录**：解包资源一次写到最终位置，不再维护 `extracted` / `extracted-organized` 两套副本。
 - **桌面图形界面**：Tkinter 编写，窗口可随屏幕调整并支持纵向滚动，可选择游戏目录和输出目录、按资源包 / 通配符按需提取。
 - **命令行**：`th06nc-extractor`（以及直接启动界面的 `th06nc-extractor-gui`）。命令和生成的可执行文件刻意不叫 `th06nc`，避免与游戏本体 `th06nc.exe` 重名。
-- **红魔乡版本识别**：自动区分新典（`th06nc.exe` + `data/` 下的 PKGL 资源包）和原典（`th06c.exe` + 根目录 `th06*.dat` PKGL 资源包），两者共用同一套 PKGL / DDS / ECL 管线；如果误选了 2002 原版或汉化版的标准 TH06 DAT 目录，会明确提示改用 `thunpack` / `thtk`，不会误认成原典。
+- **红魔乡版本识别**：自动区分新典（`th06nc.exe` + `data/` 下的 PKGL 资源包）和原典（`th06c.exe` + 根目录 `th06*.dat` PKGL 资源包），两者共用同一套 PKGL / DDS / ECL 管线；如果误选了 2002 原版或汉化版的标准 TH06 DAT 目录，会明确提示改用 [thunpack](https://github.com/VincentDirac/thunpack) / `thtk`，不会误认成原典。
 - **TOML 配置**：记住常用选项，也支持每个配置项单独覆盖。
 - **内置 ECL 解析器**：针对 TH06NC 的反汇编（`.asm`）与结构化 JSON，已识别 NC 新增的 opcode 200 / 201 与 timeline 14，不再报未知警告；同时随包附带可用的 `thecl.exe` 生成参考输出。
 - **版本对比**：`diff` 命令在内存中比较两个游戏版本的资源包与外部文件，不解包、不占磁盘，并可只把新增 / 变化的文件提取出来。
@@ -178,6 +178,15 @@ uv run th06nc-extractor diff --old ... --new ... --packages th06ST,th06TL --incl
 - 文本文件按原始格式逐行并排对比，保留行号，旧行红色、新行绿色，空位灰色；打开文件时自动跳到第一处差异。
 - 图片（PNG / JPG / BMP / GIF / WebP，以及 DDS 原生解码）左右显示缩略图；工具栏的“用默认应用打开左侧 / 右侧”会调用系统默认程序（DDS 会先解码到临时 PNG 再打开），“打开所在位置”在资源管理器中显示；这样也弥补了只能内嵌预览、不能调用其他应用的不足。
 - 其他二进制文件显示大小、SHA-256 和首个不同字节偏移，同样可用外部应用打开。
+
+## 与 thunpack 的分工
+
+[thunpack](https://github.com/VincentDirac/thunpack) 是通用的东方正作素材一键解包器（Rust，内置 thtk），两个项目按容器类型分工：
+
+- **2002 原版 / 汉化版的标准 TH06 DAT**（`th06_*.DAT`、`th06c_*.DAT` 或单包）以及其他正作（TH07–TH20）：交给 `thunpack` 用内置 `thdat` 解包；本工具识别到这类目录时也会提示改用 `thunpack` / `thtk`。
+- **红魔乡原典 / 新典的 PKGL 归档**：由本工具原生解析（`pkgl.py`），不依赖 `thdat-nc`，并继续支持 DDS 原生解码、私有 `.opus` BGM、NC ECL 扩展指令、版本/目录对比。
+- `thunpack` 0.4.1 起可选接入第三方 `thdat-nc` 来拆 PKGL，方便把 PKGL 也纳入它的一键流程；该后端不是 `thunpack` 自带组件，DDS / 私有 OPUS / NC ECL / 对比等完整处理仍以本工具为准。
+- 如果只需要把原典目录交给 `thunpack` 做 ANM / MSG / ECL / 对话导出，可把原典解包出的原始归档成员平铺到独立目录（并保留 `th06c.exe` 作为识别标记）；后续计划由本工具提供 `handoff` 导出。
 
 ## 输出目录
 
