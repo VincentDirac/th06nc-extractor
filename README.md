@@ -2,7 +2,7 @@
 
 东方红魔乡 New Classic（TH06NC）资源提取、转换与校验的一体化工具。
 
-从 0.2.0 开始，原先散落在根目录的多个脚本已经合并为一个 Python 包；当前 0.3.1 提供：
+从 0.2.0 开始，原先散落在根目录的多个脚本已经合并为一个 Python 包；当前 0.4.0 提供：
 
 - **统一的输出目录**：解包资源一次写到最终位置，不再维护 `extracted` / `extracted-organized` 两套副本。
 - **桌面图形界面**：Tkinter 编写，窗口可随屏幕调整并支持纵向滚动，可选择游戏目录和输出目录、按资源包 / 通配符按需提取。
@@ -10,6 +10,7 @@
 - **TOML 配置**：记住常用选项，也支持每个配置项单独覆盖。
 - **内置 ECL 解析器**：针对 TH06NC 的反汇编（`.asm`）与结构化 JSON，已识别 NC 新增的 opcode 200 / 201 与 timeline 14，不再报未知警告；同时随包附带可用的 `thecl.exe` 生成参考输出。
 - **版本对比**：`diff` 命令在内存中比较两个游戏版本的资源包与外部文件，不解包、不占磁盘，并可只把新增 / 变化的文件提取出来。
+- **逐文件、逐行查看**：图形界面的版本对比选中资源后可直接看并排逐行差异（本地化 MessagePack 解码为规范 JSON，ECL 反汇编，贴图 / 图片预览并用系统默认应用打开）；另有“目录对比”窗口可比较任意两个目录（如两版解包后的 CSV / JSON），图片同样可预览或调用其他应用打开。
 - **BGM 解密**：把 `data/bgm`、`data/bgm2` 下无法直接播放的私有 `.opus` 转成标准 Ogg Opus（`.ogg`）。
 - **贴图原生转换**：BC1–BC7 与未压缩 BGRA/RGBA 等 DDS 全部由原生解码完成，两个已知游戏版本都不需要 FFmpeg。
 - **独立可执行文件**：PyInstaller 打包的 `th06nc-extractor.exe` 与 `th06nc-extractor-gui.exe`，目标机器无需 Python。
@@ -42,7 +43,9 @@ uv run th06nc-extractor run --game "D:\Games\TH06NC" --output "D:\Games\TH06NC-e
    - 列出每个资源包以及“筛选匹配 / 包内资源”数量，点击行切换勾选；
    - 输入通配符筛选，支持 `*.ecl`、`ecldata1.ecl`、`!*.dds` 等，也提供 ECL / 贴图 / 动画 / 本地化 / 音频 / 脚本快捷按钮；
    - 实时预览匹配结果，确定后写回本次配置。
-5. 在“1 路径”卡片中点击“版本对比（不解包）…”可打开版本对比窗口：选择旧 / 新版本目录，填写筛选或资源包，选择“仅元数据”“提取新增 / 变化文件”“提取 DDS 时转 PNG”，查看对比摘要并保存 JSON 报告。
+5. 在“1 路径”卡片中可以打开两个对比窗口：
+   - **版本对比（不解包）…**：选择旧 / 新版本目录，填写筛选或资源包，选择“仅元数据”“提取新增 / 变化文件”“提取 DDS 时转 PNG”。结果按文件列出差异；点击左侧资源即可在右侧查看并排逐行差异、图片预览或二进制信息，本地化 `.msgpack` 会自动解码成规范 JSON 再比较，可保存 JSON 报告。
+   - **目录对比…**：选择任意两个目录（例如两版分别运行 `run --include localization.msgpack` 后生成的 `decoded/th06IN`），按文件列出新增 / 移除 / 变化；点击 CSV、JSON、代码等文本文件查看带行号和红绿高亮的并排逐行差异，可用“上一处 / 下一处”跳转；图片（含 DDS）显示缩略图，并可用默认应用打开左侧 / 右侧文件；Binary 文件显示大小、SHA-256 与首个不同字节。
 6. 处理在后台线程运行，可以随时停止；完成后日志和输出目录按钮可用。
 
 窗口初始大小会根据屏幕分辨率自动调整，内容区域带纵向滚动条，高 DPI 或较小屏幕下不会再出现底部按钮被截断的情况。
@@ -113,7 +116,7 @@ uv run th06nc-extractor run --game "D:\Games\TH06NC" --include "*.ecl" --dry-run
 
 ## 版本对比（不落盘）
 
-不想为了比较 1.0.6 和 1.0.8 把两版都完整解包时，用 `diff` 子命令。它在内存里读取 PKGL 索引、按需解密 / 解压资源并计算哈希，只有显式指定 `--extract-changed` 才写文件：
+不想为了比较 1.0.6 和 1.0.8 把两版都完整解包时，用 `diff` 子命令（图形界面中的“版本对比（不解包）…”提供同样的能力与逐行查看）。它在内存里读取 PKGL 索引、按需解密 / 解压资源并计算哈希，只有显式指定 `--extract-changed` 才写文件：
 
 ```powershell
 # 默认：逐资源比较内容（SHA-256），只读、不解包到磁盘
@@ -152,6 +155,27 @@ uv run th06nc-extractor diff --old ... --new ... --packages th06ST,th06TL --incl
 - 变化 / 新增的贴图示例：`frame_tutorial*.dds`（CM）、`replay00_ko.dds`（TL）、`intext_4k_zh-CN.dds`（IN）等；
 - 外部文件：36 个 BGM 全部相同；可执行文件大小 5,857,792 → 7,303,472 字节，内容变化；
 - `--metadata-only` 约 5 秒，给出 68 新增 / 57 大小变化 / 1726 大小相同（其中 246 个同大小资源只有在内容模式下才能识别为变化）。
+
+### 图形界面逐行查看与目录对比
+
+如果只想看本地化更新的具体行，而不是二进制 `localization.msgpack`，有两种方式：
+
+1. **直接看游戏版本对比**：在“版本对比（不解包）…”里筛选 `localization.msgpack` 开始对比，选中结果里的 `th06IN/localization.msgpack`，右侧会把新旧两边都解码成按 key 排序的规范 JSON 后做并排逐行对比（新增、修改、删除行分别高亮，可用“上一处 / 下一处”跳转，也可以“用默认应用打开”导出成 `.json` 查看）。
+2. **对比导出的 CSV / JSON**：先对两个版本分别运行（只处理本地化，几秒钟）：
+
+   ```powershell
+   uv run th06nc-extractor run --game "D:\Code\th06nc" --output out-106 --include "localization.msgpack"
+   uv run th06nc-extractor run --game "D:\Program Files (x86)\Steam\steamapps\common\th06nc" --output out-108 --include "localization.msgpack"
+   ```
+
+   每个输出目录的 `decoded/th06IN/` 下会有 `localization_ja_zh-CN.csv`、`localization_zh-CN.json` 等文件。打开图形界面的“目录对比…”，左右分别选择 `out-106/decoded/th06IN` 与 `out-108/decoded/th06IN`（筛选可填 `localization_*`），点击某个 CSV / JSON 即可逐行查看差异；也可以比较任意其他目录。
+
+目录对比的行为：
+
+- 默认按内容哈希比较；也可以勾选“仅比较名称和大小”快速筛选。自动忽略 `.git`、`__pycache__` 等目录；支持 `*.csv,*.json`、`!*.dds` 等筛选。
+- 文本文件按原始格式逐行并排对比，保留行号，旧行红色、新行绿色，空位灰色；打开文件时自动跳到第一处差异。
+- 图片（PNG / JPG / BMP / GIF / WebP，以及 DDS 原生解码）左右显示缩略图；工具栏的“用默认应用打开左侧 / 右侧”会调用系统默认程序（DDS 会先解码到临时 PNG 再打开），“打开所在位置”在资源管理器中显示；这样也弥补了只能内嵌预览、不能调用其他应用的不足。
+- 其他二进制文件显示大小、SHA-256 和首个不同字节偏移，同样可用外部应用打开。
 
 ## 输出目录
 
@@ -323,13 +347,13 @@ uv run --group build python scripts/build_exe.py --clean
 uv run pytest
 ```
 
-测试使用临时目录里的合成游戏数据，覆盖配置读写与校验、路径发现、PKGL 解包与筛选、MessagePack / 本地化、BC1 与未压缩 BGRA 贴图转换、BGM 解密、ECL 解析（含 NC 扩展 opcode 200/201/14）、随包 thecl 集成、版本对比（内容哈希 / 元数据 / 翻译结构化差异 / 贴图局部提取并转 PNG）、端到端管线、按需提取、审计（含已知旧路径 `data/etama.anm`）、清理安全、CLI 和 GUI 对话框。
+测试使用临时目录里的合成游戏数据，覆盖配置读写与校验、路径发现、PKGL 解包与筛选、MessagePack / 本地化、BC1 与未压缩 BGRA 贴图转换、BGM 解密、ECL 解析（含 NC 扩展 opcode 200/201/14）、随包 thecl 集成、版本对比（内容哈希 / 元数据 / 翻译结构化差异 / 贴图局部提取并转 PNG）、目录对比与逐行差异（编码识别、行对齐、CSV / JSON 行级差异、DDS / PNG 预览与外部打开）、端到端管线、按需提取、审计（含已知旧路径 `data/etama.anm`）、清理安全、CLI 和 GUI 对话框。
 
 另外已在两个真实版本上抽查验证：
 
 - **1.0.6**（`D:\Code\th06nc`）与 **1.0.8**（Steam 版）：`check`、EXE 清单、7 / 9 个 ECL 的解析（0 条未知警告）与参考输出、MessagePack 与本地化对照表、36 个 BGM 全部解密且 ffprobe 校验通过、全部 1225 / 1265 张贴图原生解码无失败；
 - 1.0.8 多出的 `th06sim_v10F.dat`、`ecltutorial.ecl` 与新增资源能正常处理；
-- EXE 中只有 `data/etama.anm` 是两版都有的旧版残留路径，审计会把它记入 `legacy_unresolved` 而不判为错误；
+- EXE 中只有 `data/etama.anm` 是自 2002 原版起就存在的未使用旧标签（随附 Classic 与新典也只是把它当任务名称保存，实际加载的是 `etama3/etama3_2/etama4.anm`），审计会把它记入 `legacy_unresolved` 而不判为错误；
 - `diff` 对比 1.0.6 → 1.0.8 的结果与上文一致，未生成任何解包目录。
 
 ## 项目结构
@@ -338,7 +362,9 @@ uv run pytest
 src/th06nc_extractor/
 ├── __main__.py            # python -m th06nc_extractor
 ├── cli.py                 # 命令行入口
-├── gui.py                 # Tkinter 桌面界面、滚动容器、资源选择与版本对比对话框
+├── gui.py                 # Tkinter 主界面、滚动容器、资源选择与版本对比对话框
+├── diff_gui.py            # 并排逐行 Diff 组件、图片预览与目录对比窗口
+├── filediff.py            # 目录对比、文本编码识别、行对齐与资源文本解码
 ├── config.py              # AppConfig、TOML 读写与校验
 ├── discovery.py           # 游戏目录 / EXE / DAT 发现
 ├── pkgl.py                # PKGL 解包（索引 XOR、Zstd、资源筛选）

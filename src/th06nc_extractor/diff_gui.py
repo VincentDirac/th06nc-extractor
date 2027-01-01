@@ -1,0 +1,1384 @@
+"""Diff widgets shared by the game-version and directory comparison dialogs."""
+
+from __future__ import annotations
+
+import json
+import os
+import queue
+import subprocess
+import sys
+import tempfile
+import threading
+from pathlib import Path
+from typing import Any, Callable
+
+import tkinter as tk
+from tkinter import filedialog, font as tkfont, messagebox, ttk
+
+from PIL import Image, ImageTk
+
+from .errors import Th06Error
+from .filediff import (
+    DiffRow,
+    TEXT_PREVIEW_LIMIT,
+    canonical_json_text,
+    change_block_starts,
+    compare_directories,
+    decode_text,
+    diff_stats,
+    first_difference_offset,
+    format_byte_size,
+    text_diff_rows,
+)
+from .textures import decode_image_bytes
+
+BG = "#f1f5f9"
+CARD = "#ffffff"
+BORDER = "#dbe3ee"
+TEXT = "#0f172a"
+MUTED = "#64748b"
+ACCENT = "#2563eb"
+SUCCESS = "#15803d"
+WARNING = "#b45309"
+DANGER = "#b91c1c"
+
+STATUS_LABELS = {
+    "added": "新增",
+    "removed": "移除",
+    "changed": "变化",
+    "same": "相同",
+    "same_size": "大小相同",
+    "error": "错误",
+}
+
+IMAGE_SUFFIXES = frozenset(
+    {".dds", ".png", ".jpg", ".jpeg", ".bmp", ".gif", ".webp", ".tif", ".tiff"}
+)
+
+
+def _sha256_bytes(data: bytes) -> str:
+    import hashlib
+
+    return hashlib.sha256(data).hexdigest()
+
+
+def _open_with_default_app(path: Path) -> None:
+    if sys.platform == "win32":
+        os.startfile(str(path))  # type: ignore[attr-defined]
+    elif sys.platform == "darwin":
+        subprocess.Popen(["open", str(path)])
+    else:
+        subprocess.Popen(["xdg-open", str(path)])
+
+
+def _open_folder(path: Path) -> None:
+    target = path if path.is_dir() else path.parent
+    _open_with_default_app(target)
+
+
+def _looks_like_image(data: bytes) -> bool:
+    if data[:4] == b"DDS ":
+        return True
+    if data.startswith(b"\x89PNG\r\n\x1a\n"):
+        return True
+    if data.startswith(b"\xff\xd8\xff"):
+        return True
+    if data.startswith((b"GIF87a", b"GIF89a")):
+        return True
+    if data.startswith(b"BM"):
+        return True
+    if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return True
+    return False
+
+
+class SideBySideTextDiff(tk.Frame):
+    """Two synchronised text panes with line numbers and change colours."""
+
+    def __init__(
+        self,
+        parent: tk.Misc,
+        *,
+        font_family: str,
+        mono_family: str,
+        old_title: str = "左侧 / 旧",
+        new_title: str = "右侧 / 新",
+        old_meta: str = "",
+        new_meta: str = "",
+    ) -> None:
+        super().__init__(parent, bg=CARD)
+        self.font_family = font_family
+        self.mono = tkfont.Font(family=mono_family, size=9)
+        self.rows: list[DiffRow] = []
+        self.change_starts: list[int] = []
+        self.summary_text = ""
+        self._change_index = -1
+
+        self.grid_columnconfigure(0, weight=1)
+        self.grid_rowconfigure(0, weight=1)
+
+        self.paned = tk.PanedWindow(
+            self,
+            orient="horizontal",
+            bg=BORDER,
+            bd=0,
+            sashwidth=4,
+            sashrelief="flat",
+            showhandle=False,
+        )
+        self.paned.grid(row=0, column=0, sticky="nsew")
+
+        self._vbar = ttk.Scrollbar(self, orient="vertical", command=self._yview)
+        self._vbar.grid(row=0, column=1, sticky="ns")
+
+        (
+            left_pane,
+            self.old_title_label,
+            self.old_meta_label,
+            self.left_gutter,
+            self.left_content,
+        ) = self._make_pane(self.paned)
+        (
+            right_pane,
+            self.new_title_label,
+            self.new_meta_label,
+            self.right_gutter,
+            self.right_content,
+        ) = self._make_pane(self.paned)
+        self.paned.add(left_pane, minsize=220, stretch="always")
+        self.paned.add(right_pane, minsize=220, stretch="always")
+        self.old_title_label.configure(text=old_title)
+        self.old_meta_label.configure(text=old_meta)
+        self.new_title_label.configure(text=new_title)
+        self.new_meta_label.configure(text=new_meta)
+
+        self._texts = (
+            self.left_gutter,
+            self.left_content,
+            self.right_gutter,
+            self.right_content,
+        )
+        for widget in self._texts:
+            widget.configure(yscrollcommand=self._on_yscroll)
+            widget.bind("<MouseWheel>", self._on_mousewheel)
+            widget.bind("<Button-4>", self._on_mousewheel)
+            widget.bind("<Button-5>", self._on_mousewheel)
+            widget.bind("<Shift-MouseWheel>", self._on_shift_mousewheel)
+
+        self.left_content.tag_configure("del", background="#fee2e2")
+        self.left_content.tag_configure("gap", background="#f1f5f9")
+        self.right_content.tag_configure("add", background="#dcfce7")
+        self.right_content.tag_configure("gap", background="#f1f5f9")
+        self.left_gutter.tag_configure("current", background="#fde68a")
+        self.right_gutter.tag_configure("current", background="#fde68a")
+
+    def _make_pane(self, parent: tk.Misc):
+        pane = tk.Frame(parent, bg=CARD)
+        pane.grid_columnconfigure(1, weight=1)
+        pane.grid_rowconfigure(1, weight=1)
+
+        header = tk.Frame(pane, bg="#f8fafc", padx=8, pady=4)
+        header.grid(row=0, column=0, columnspan=2, sticky="ew")
+        title_label = tk.Label(
+            header,
+            bg="#f8fafc",
+            fg=TEXT,
+            font=(self.font_family, 9, "bold"),
+            anchor="w",
+        )
+        title_label.pack(side="left")
+        meta_label = tk.Label(
+            header,
+            bg="#f8fafc",
+            fg=MUTED,
+            font=(self.font_family, 8),
+            anchor="w",
+        )
+        meta_label.pack(side="left", padx=(8, 0))
+
+        tab_width = max(8, self.mono.measure("    "))
+        gutter = tk.Text(
+            pane,
+            width=6,
+            padx=4,
+            pady=4,
+            wrap="none",
+            bg="#f8fafc",
+            fg="#94a3b8",
+            relief="flat",
+            borderwidth=0,
+            highlightthickness=0,
+            font=self.mono,
+            state="disabled",
+            cursor="arrow",
+            takefocus=0,
+        )
+        gutter.grid(row=1, column=0, sticky="ns")
+        content = tk.Text(
+            pane,
+            width=36,
+            height=18,
+            padx=6,
+            pady=4,
+            wrap="none",
+            bg="#ffffff",
+            fg=TEXT,
+            relief="flat",
+            borderwidth=0,
+            highlightthickness=0,
+            font=self.mono,
+            tabs=(tab_width,),
+            state="disabled",
+        )
+        content.grid(row=1, column=1, sticky="nsew")
+        hbar = ttk.Scrollbar(pane, orient="horizontal", command=content.xview)
+        hbar.grid(row=2, column=1, sticky="ew")
+        content.configure(xscrollcommand=hbar.set)
+        return pane, title_label, meta_label, gutter, content
+
+    # ------------------------------------------------------------------ layout
+    @staticmethod
+    def _fill(widget: tk.Text, lines: list[str]) -> None:
+        widget.configure(state="normal")
+        widget.delete("1.0", "end")
+        if lines:
+            widget.insert("1.0", "\n".join(lines))
+        widget.configure(state="disabled")
+
+    @staticmethod
+    def _apply_tag_runs(
+        widget: tk.Text, rows: list[DiffRow], chooser: Callable[[DiffRow], str | None]
+    ) -> None:
+        run_tag: str | None = None
+        run_start = 0
+        total = len(rows)
+        for index, row in enumerate(rows, start=1):
+            tag = chooser(row)
+            if tag != run_tag:
+                if run_tag is not None:
+                    widget.tag_add(run_tag, f"{run_start}.0", f"{index - 1}.end")
+                run_tag = tag
+                run_start = index
+        if run_tag is not None and total:
+            widget.tag_add(run_tag, f"{run_start}.0", f"{total}.end")
+
+    def set_texts(self, old_text: str, new_text: str) -> None:
+        self.rows = text_diff_rows(old_text, new_text)
+        self.change_starts = change_block_starts(self.rows)
+        self._change_index = -1
+
+        old_numbers: list[str] = []
+        new_numbers: list[str] = []
+        old_lines: list[str] = []
+        new_lines: list[str] = []
+        for row in self.rows:
+            old_numbers.append(str(row.old_no) if row.old_no is not None else "")
+            new_numbers.append(str(row.new_no) if row.new_no is not None else "")
+            old_lines.append(row.old_text)
+            new_lines.append(row.new_text)
+
+        self._fill(self.left_gutter, old_numbers)
+        self._fill(self.left_content, old_lines)
+        self._fill(self.right_gutter, new_numbers)
+        self._fill(self.right_content, new_lines)
+
+        self._apply_tag_runs(
+            self.left_content,
+            self.rows,
+            lambda row: "del" if row.tag in {"delete", "replace"} else ("gap" if row.tag == "insert" else None),
+        )
+        self._apply_tag_runs(
+            self.right_content,
+            self.rows,
+            lambda row: "add" if row.tag in {"insert", "replace"} else ("gap" if row.tag == "delete" else None),
+        )
+
+        stats = diff_stats(self.rows)
+        blocks = len(self.change_starts)
+        if blocks:
+            self.summary_text = (
+                f"{len(self.rows)} 行 · {blocks} 处差异"
+                f"（+{stats['insert']} 行 / -{stats['delete']} 行 / ±{stats['replace']} 行）"
+            )
+        else:
+            self.summary_text = f"{len(self.rows)} 行 · 内容一致"
+
+    # --------------------------------------------------------------- scrolling
+    def _yview(self, *args: object) -> None:
+        for widget in self._texts:
+            widget.yview(*args)
+
+    def _on_yscroll(self, first: str, last: str) -> None:
+        self._vbar.set(first, last)
+
+    def _scroll_units(self, units: int) -> None:
+        for widget in self._texts:
+            widget.yview_scroll(units, "units")
+
+    def _scroll_x(self, units: int) -> None:
+        for widget in (self.left_content, self.right_content):
+            widget.xview_scroll(units, "units")
+
+    def _on_mousewheel(self, event: tk.Event) -> str:
+        if getattr(event, "num", None) == 4:
+            units = -3
+        elif getattr(event, "num", None) == 5:
+            units = 3
+        else:
+            delta = int(getattr(event, "delta", 0) or 0)
+            if delta == 0:
+                return "break"
+            units = -int(delta / 120) * 3
+            if units == 0:
+                units = -3 if delta > 0 else 3
+        self._scroll_units(units)
+        return "break"
+
+    def _on_shift_mousewheel(self, event: tk.Event) -> str:
+        delta = int(getattr(event, "delta", 0) or 0)
+        if delta:
+            self._scroll_x(-int(delta / 120) * 4)
+        return "break"
+
+    # -------------------------------------------------------------- navigation
+    def jump_next(self) -> int | None:
+        if not self.change_starts:
+            return None
+        self._change_index = (self._change_index + 1) % len(self.change_starts)
+        return self._jump()
+
+    def jump_prev(self) -> int | None:
+        if not self.change_starts:
+            return None
+        if self._change_index < 0:
+            self._change_index = len(self.change_starts) - 1
+        else:
+            self._change_index = (self._change_index - 1) % len(self.change_starts)
+        return self._jump()
+
+    def _jump(self) -> int:
+        line = self.change_starts[self._change_index]
+        for gutter in (self.left_gutter, self.right_gutter):
+            gutter.tag_remove("current", "1.0", "end")
+            gutter.tag_add("current", f"{line}.0", f"{line}.end")
+        self.left_content.see(f"{line}.0")
+        top = self.left_content.yview()[0]
+        for widget in self._texts:
+            widget.yview_moveto(top)
+        return line
+
+
+class DiffDetailPanel(tk.Frame):
+    """Detail pane showing text diff, image preview, or metadata for one item."""
+
+    def __init__(
+        self,
+        parent: tk.Misc,
+        *,
+        font_family: str,
+        mono_family: str,
+    ) -> None:
+        super().__init__(parent, bg=CARD)
+        self.font_family = font_family
+        self.mono_family = mono_family
+        self._images: list[ImageTk.PhotoImage] = []
+        self._text_diff: SideBySideTextDiff | None = None
+        self._handlers: dict[str, Callable[[], None] | None] = {
+            "left": None,
+            "right": None,
+            "location": None,
+        }
+
+        self.grid_columnconfigure(0, weight=1)
+        self.grid_rowconfigure(2, weight=1)
+
+        header = tk.Frame(self, bg=CARD, padx=10, pady=6)
+        header.grid(row=0, column=0, sticky="ew")
+        header.columnconfigure(0, weight=1)
+        self.title_var = tk.StringVar(value="请选择一个文件查看差异")
+        self.meta_var = tk.StringVar(value="")
+        tk.Label(
+            header,
+            textvariable=self.title_var,
+            bg=CARD,
+            fg=TEXT,
+            font=(font_family, 11, "bold"),
+            anchor="w",
+            justify="left",
+        ).grid(row=0, column=0, sticky="w")
+        tk.Label(
+            header,
+            textvariable=self.meta_var,
+            bg=CARD,
+            fg=MUTED,
+            font=(font_family, 8),
+            anchor="w",
+            justify="left",
+            wraplength=620,
+        ).grid(row=1, column=0, sticky="w", pady=(2, 0))
+
+        toolbar = tk.Frame(self, bg=CARD, padx=10, pady=4)
+        toolbar.grid(row=1, column=0, sticky="ew")
+        toolbar.columnconfigure(2, weight=1)
+        self.prev_button = ttk.Button(
+            toolbar, text="上一处", style="Secondary.TButton", command=self._prev
+        )
+        self.prev_button.grid(row=0, column=0)
+        self.next_button = ttk.Button(
+            toolbar, text="下一处", style="Secondary.TButton", command=self._next
+        )
+        self.next_button.grid(row=0, column=1, padx=(6, 0))
+        self.open_left_button = ttk.Button(
+            toolbar,
+            text="用默认应用打开左侧",
+            style="Secondary.TButton",
+            command=self._open_left,
+        )
+        self.open_left_button.grid(row=0, column=3)
+        self.open_right_button = ttk.Button(
+            toolbar,
+            text="用默认应用打开右侧",
+            style="Secondary.TButton",
+            command=self._open_right,
+        )
+        self.open_right_button.grid(row=0, column=4, padx=(6, 0))
+        self.open_location_button = ttk.Button(
+            toolbar,
+            text="打开所在位置",
+            style="Secondary.TButton",
+            command=self._open_location,
+        )
+        self.open_location_button.grid(row=0, column=5, padx=(6, 0))
+
+        self.body = tk.Frame(self, bg=CARD)
+        self.body.grid(row=2, column=0, sticky="nsew", padx=8, pady=(0, 8))
+        self.body.grid_columnconfigure(0, weight=1)
+        self.body.grid_rowconfigure(0, weight=1)
+        self._set_handlers(None, None, None)
+        self._disable_nav()
+
+    # -------------------------------------------------------------- primitives
+    def _clear_body(self) -> None:
+        for child in self.body.winfo_children():
+            child.destroy()
+        self._text_diff = None
+        self._images = []
+
+    def _set_handlers(
+        self,
+        left: Callable[[], None] | None,
+        right: Callable[[], None] | None,
+        location: Callable[[], None] | None,
+    ) -> None:
+        self._handlers = {"left": left, "right": right, "location": location}
+        for key, button in (
+            ("left", self.open_left_button),
+            ("right", self.open_right_button),
+            ("location", self.open_location_button),
+        ):
+            callback = self._handlers[key]
+            if callback is None:
+                button.configure(command="")
+                button.state(["disabled"])
+            else:
+                button.configure(command=callback)
+                button.state(["!disabled"])
+
+    def _disable_nav(self) -> None:
+        for button in (self.prev_button, self.next_button):
+            button.configure(command="")
+            button.state(["disabled"])
+
+    def _enable_nav(self) -> None:
+        if self._text_diff is not None and self._text_diff.change_starts:
+            self.prev_button.configure(command=self._prev)
+            self.next_button.configure(command=self._next)
+            self.prev_button.state(["!disabled"])
+            self.next_button.state(["!disabled"])
+        else:
+            self._disable_nav()
+
+    def _prev(self) -> None:
+        if self._text_diff is not None:
+            self._text_diff.jump_prev()
+
+    def _next(self) -> None:
+        if self._text_diff is not None:
+            self._text_diff.jump_next()
+
+    def _open_left(self) -> None:
+        callback = self._handlers.get("left")
+        if callback is not None:
+            callback()
+
+    def _open_right(self) -> None:
+        callback = self._handlers.get("right")
+        if callback is not None:
+            callback()
+
+    def _open_location(self) -> None:
+        callback = self._handlers.get("location")
+        if callback is not None:
+            callback()
+
+    # ------------------------------------------------------------------ public
+    def show_message(
+        self,
+        title: str,
+        message: str,
+        *,
+        meta: str = "",
+        open_left: Callable[[], None] | None = None,
+        open_right: Callable[[], None] | None = None,
+        open_location: Callable[[], None] | None = None,
+    ) -> None:
+        self._clear_body()
+        self._disable_nav()
+        self._set_handlers(open_left, open_right, open_location)
+        self.title_var.set(title)
+        self.meta_var.set(meta)
+        frame = tk.Frame(self.body, bg="#f8fafc")
+        frame.grid(row=0, column=0, sticky="nsew")
+        frame.grid_columnconfigure(0, weight=1)
+        frame.grid_rowconfigure(0, weight=1)
+        text = tk.Text(
+            frame,
+            wrap="word",
+            bg="#f8fafc",
+            fg=TEXT,
+            relief="flat",
+            borderwidth=0,
+            padx=10,
+            pady=8,
+            font=(self.mono_family, 9),
+            state="normal",
+        )
+        text.insert("1.0", message)
+        text.configure(state="disabled")
+        text.grid(row=0, column=0, sticky="nsew")
+        scrollbar = ttk.Scrollbar(frame, orient="vertical", command=text.yview)
+        scrollbar.grid(row=0, column=1, sticky="ns")
+        text.configure(yscrollcommand=scrollbar.set)
+        self._message_text = text
+
+    def show_text_diff(
+        self,
+        title: str,
+        old_text: str | None,
+        new_text: str | None,
+        *,
+        old_title: str = "左侧 / 旧",
+        new_title: str = "右侧 / 新",
+        old_meta: str = "",
+        new_meta: str = "",
+        meta: str = "",
+        open_left: Callable[[], None] | None = None,
+        open_right: Callable[[], None] | None = None,
+        open_location: Callable[[], None] | None = None,
+    ) -> SideBySideTextDiff:
+        self._clear_body()
+        self._set_handlers(open_left, open_right, open_location)
+        widget = SideBySideTextDiff(
+            self.body,
+            font_family=self.font_family,
+            mono_family=self.mono_family,
+            old_title=old_title,
+            new_title=new_title,
+            old_meta=old_meta,
+            new_meta=new_meta,
+        )
+        widget.grid(row=0, column=0, sticky="nsew")
+        widget.set_texts(old_text or "", new_text or "")
+        self._text_diff = widget
+        self.title_var.set(title)
+        combined_meta = " · ".join(
+            part for part in (meta, widget.summary_text) if part
+        )
+        self.meta_var.set(combined_meta)
+        self._enable_nav()
+        if widget.change_starts:
+            widget.jump_next()
+            self.after_idle(
+                lambda w=widget: w._jump()
+                if w.winfo_exists() and w.change_starts
+                else None
+            )
+        return widget
+
+    def show_image_pair(
+        self,
+        title: str,
+        old_image: Image.Image | None,
+        new_image: Image.Image | None,
+        *,
+        old_title: str = "左侧 / 旧",
+        new_title: str = "右侧 / 新",
+        old_meta: str = "",
+        new_meta: str = "",
+        meta: str = "",
+        open_left: Callable[[], None] | None = None,
+        open_right: Callable[[], None] | None = None,
+        open_location: Callable[[], None] | None = None,
+    ) -> None:
+        self._clear_body()
+        self._disable_nav()
+        self._set_handlers(open_left, open_right, open_location)
+        self.title_var.set(title)
+        self.meta_var.set(meta)
+
+        self.body.grid_columnconfigure(0, weight=1)
+        self.body.grid_columnconfigure(1, weight=1)
+        for column, (side_title, image, side_meta) in enumerate(
+            (
+                (old_title, old_image, old_meta),
+                (new_title, new_image, new_meta),
+            )
+        ):
+            panel = tk.Frame(self.body, bg=CARD)
+            panel.grid(row=0, column=column, sticky="nsew", padx=(0, 4) if column == 0 else (4, 0))
+            panel.grid_columnconfigure(0, weight=1)
+            header = tk.Frame(panel, bg="#f8fafc", padx=8, pady=4)
+            header.grid(row=0, column=0, sticky="ew")
+            tk.Label(
+                header,
+                text=side_title,
+                bg="#f8fafc",
+                fg=TEXT,
+                font=(self.font_family, 9, "bold"),
+                anchor="w",
+            ).pack(side="left")
+            if side_meta:
+                tk.Label(
+                    header,
+                    text=side_meta,
+                    bg="#f8fafc",
+                    fg=MUTED,
+                    font=(self.font_family, 8),
+                    anchor="w",
+                ).pack(side="left", padx=(8, 0))
+            area = tk.Label(
+                panel,
+                bg="#f8fafc",
+                fg=MUTED,
+                font=(self.font_family, 9),
+                anchor="center",
+                justify="center",
+                padx=8,
+                pady=8,
+            )
+            area.grid(row=1, column=0, sticky="nsew")
+            panel.grid_rowconfigure(1, weight=1)
+            if image is None:
+                area.configure(text="（该版本没有此文件）", width=30, height=12)
+            else:
+                preview = image.copy()
+                preview.thumbnail((420, 320), Image.Resampling.LANCZOS)
+                photo = ImageTk.PhotoImage(preview)
+                self._images.append(photo)
+                area.configure(image=photo, text="")
+
+
+class DirectoryDiffDialog(tk.Toplevel):
+    """Compare two directories and inspect one file at a time line by line."""
+
+    def __init__(
+        self,
+        parent: tk.Misc,
+        *,
+        initial_old: str = "",
+        initial_new: str = "",
+    ) -> None:
+        super().__init__(parent)
+        self.title("目录对比")
+        self.configure(bg=BG)
+        screen_width = self.winfo_screenwidth()
+        screen_height = self.winfo_screenheight()
+        width = min(1220, max(940, screen_width - 80))
+        height = min(840, max(620, screen_height - 120))
+        self.geometry(f"{width}x{height}")
+        self.minsize(min(940, width), min(620, height))
+        try:
+            self.transient(parent)
+        except tk.TclError:
+            pass
+
+        self.font_family = _pick_font_family(self)
+        self.mono_family = _pick_mono_family(self)
+        self._queue: queue.Queue[tuple[str, Any]] = queue.Queue()
+        self._running = False
+        self._report: dict[str, Any] | None = None
+        self._all_rows: list[dict[str, Any]] = []
+        self._rows_by_iid: dict[str, dict[str, Any]] = {}
+        self._shown_iid: str | None = None
+
+        self.old_var = tk.StringVar(value=initial_old)
+        self.new_var = tk.StringVar(value=initial_new)
+        self.include_var = tk.StringVar()
+        self.status_var = tk.StringVar(value="选择两个目录后点击“开始对比”")
+        self.metadata_only_var = tk.BooleanVar(value=False)
+        self.show_same_var = tk.BooleanVar(value=False)
+
+        self._form_entries: list[tuple[tk.Widget, str]] = []
+        self._build()
+        self.protocol("WM_DELETE_WINDOW", self._on_close)
+
+    def _build(self) -> None:
+        outer = ttk.Frame(self, style="Root.TFrame", padding=16)
+        outer.pack(fill="both", expand=True)
+        outer.columnconfigure(0, weight=1)
+        outer.rowconfigure(3, weight=1)
+
+        heading = ttk.Frame(outer, style="Root.TFrame")
+        heading.grid(row=0, column=0, sticky="ew", pady=(0, 10))
+        heading.columnconfigure(0, weight=1)
+        tk.Label(
+            heading,
+            text="目录对比",
+            bg=BG,
+            fg=TEXT,
+            font=(self.font_family, 14, "bold"),
+        ).grid(row=0, column=0, sticky="w")
+        tk.Label(
+            heading,
+            text="逐文件比较两个目录（例如两个版本解包/解码后的输出）。点击文件即可逐行查看文本差异；图片可预览并用系统默认应用打开。",
+            bg=BG,
+            fg=MUTED,
+            font=(self.font_family, 9),
+            justify="left",
+            wraplength=1120,
+        ).grid(row=1, column=0, sticky="w", pady=(4, 0))
+
+        form = ttk.Frame(outer, style="Card.TFrame", padding=10)
+        form.grid(row=1, column=0, sticky="ew")
+        form.columnconfigure(1, weight=1)
+
+        def add_dir_row(row: int, label: str, var: tk.StringVar, browse) -> None:
+            ttk.Label(form, text=label, style="Card.TLabel").grid(
+                row=row, column=0, sticky="w", padx=(0, 10), pady=3
+            )
+            entry = ttk.Entry(form, textvariable=var)
+            entry.grid(row=row, column=1, sticky="ew", pady=3)
+            button = ttk.Button(
+                form, text="浏览…", style="Secondary.TButton", command=browse
+            )
+            button.grid(row=row, column=2, sticky="e", padx=(8, 0), pady=3)
+            self._form_entries.extend([(entry, "entry"), (button, "button")])
+
+        add_dir_row(0, "左侧目录（旧）", self.old_var, self._browse_old)
+        add_dir_row(1, "右侧目录（新）", self.new_var, self._browse_new)
+
+        ttk.Label(form, text="筛选", style="Card.TLabel").grid(
+            row=2, column=0, sticky="w", padx=(0, 10), pady=3
+        )
+        include_entry = ttk.Entry(form, textvariable=self.include_var)
+        include_entry.grid(row=2, column=1, columnspan=2, sticky="ew", pady=3)
+        self._form_entries.append((include_entry, "entry"))
+        ttk.Label(
+            form,
+            text="留空比较全部；支持 *.json,*.csv、localization_*、!*.dds 等通配符。",
+            style="Hint.TLabel",
+            justify="left",
+        ).grid(row=3, column=0, columnspan=3, sticky="w", pady=(2, 0))
+
+        self.metadata_check = ttk.Checkbutton(
+            form,
+            text="仅比较名称和大小（更快）",
+            variable=self.metadata_only_var,
+            style="Card.TCheckbutton",
+        )
+        self.metadata_check.grid(row=4, column=0, columnspan=2, sticky="w", pady=(6, 0))
+
+        actions = ttk.Frame(outer, style="Root.TFrame")
+        actions.grid(row=2, column=0, sticky="ew", pady=(8, 0))
+        actions.columnconfigure(0, weight=1)
+        tk.Label(
+            actions,
+            textvariable=self.status_var,
+            bg=BG,
+            fg=MUTED,
+            font=(self.font_family, 9),
+            wraplength=700,
+            justify="left",
+        ).grid(row=0, column=0, sticky="w")
+        self.save_button = ttk.Button(
+            actions,
+            text="保存报告…",
+            style="Secondary.TButton",
+            command=self._save_report,
+        )
+        self.save_button.grid(row=0, column=1, padx=(8, 0))
+        self.save_button.state(["disabled"])
+        self.start_button = ttk.Button(
+            actions,
+            text="开始对比",
+            style="Accent.TButton",
+            command=self._start_compare,
+        )
+        self.start_button.grid(row=0, column=2, padx=(8, 0))
+
+        result_card = ttk.Frame(outer, style="Card.TFrame", padding=8)
+        result_card.grid(row=3, column=0, sticky="nsew", pady=(8, 0))
+        result_card.columnconfigure(0, weight=1)
+        result_card.rowconfigure(1, weight=1)
+
+        summary_bar = tk.Frame(result_card, bg=CARD)
+        summary_bar.grid(row=0, column=0, sticky="ew", pady=(0, 6))
+        summary_bar.columnconfigure(0, weight=1)
+        self.summary_var = tk.StringVar(value="尚未对比")
+        tk.Label(
+            summary_bar,
+            textvariable=self.summary_var,
+            bg=CARD,
+            fg=TEXT,
+            font=(self.font_family, 9, "bold"),
+            anchor="w",
+            justify="left",
+        ).grid(row=0, column=0, sticky="w")
+        self.show_same_check = ttk.Checkbutton(
+            summary_bar,
+            text="显示相同文件",
+            variable=self.show_same_var,
+            style="Card.TCheckbutton",
+            command=self._on_toggle_same,
+        )
+        self.show_same_check.grid(row=0, column=1, sticky="e")
+
+        paned = tk.PanedWindow(
+            result_card,
+            orient="horizontal",
+            bg=BORDER,
+            bd=0,
+            sashwidth=5,
+            sashrelief="flat",
+            showhandle=False,
+        )
+        paned.grid(row=1, column=0, sticky="nsew")
+
+        list_frame = tk.Frame(paned, bg=CARD)
+        list_frame.grid_columnconfigure(0, weight=1)
+        list_frame.grid_rowconfigure(0, weight=1)
+        self.tree = ttk.Treeview(
+            list_frame,
+            columns=("status", "path", "old", "new"),
+            show="headings",
+            selectmode="browse",
+        )
+        self.tree.heading("status", text="状态")
+        self.tree.heading("path", text="相对路径")
+        self.tree.heading("old", text="旧大小")
+        self.tree.heading("new", text="新大小")
+        self.tree.column("status", width=72, minwidth=60, stretch=False, anchor="center")
+        self.tree.column("path", width=300, minwidth=160, stretch=True)
+        self.tree.column("old", width=78, minwidth=60, stretch=False, anchor="e")
+        self.tree.column("new", width=78, minwidth=60, stretch=False, anchor="e")
+        self.tree.grid(row=0, column=0, sticky="nsew")
+        tree_y = ttk.Scrollbar(list_frame, orient="vertical", command=self.tree.yview)
+        tree_y.grid(row=0, column=1, sticky="ns")
+        tree_x = ttk.Scrollbar(list_frame, orient="horizontal", command=self.tree.xview)
+        tree_x.grid(row=1, column=0, sticky="ew")
+        self.tree.configure(yscrollcommand=tree_y.set, xscrollcommand=tree_x.set)
+        self.tree.tag_configure("added", foreground=SUCCESS)
+        self.tree.tag_configure("removed", foreground=DANGER)
+        self.tree.tag_configure("changed", foreground=WARNING)
+        self.tree.tag_configure("error", foreground=DANGER)
+        self.tree.tag_configure("same", foreground=MUTED)
+        self.tree.tag_configure("same_size", foreground=MUTED)
+        self.tree.bind("<<TreeviewSelect>>", self._on_select)
+
+        self.detail = DiffDetailPanel(
+            paned, font_family=self.font_family, mono_family=self.mono_family
+        )
+        paned.add(list_frame, minsize=300, stretch="never", width=360)
+        paned.add(self.detail, minsize=480, stretch="always")
+        self.detail.show_message(
+            "目录对比",
+            "选择左右两个目录后点击“开始对比”。\n\n"
+            "对比完成后在左侧选择文件：\n"
+            "- 文本 / CSV / JSON / 代码：并排逐行对比，可跳转上一处 / 下一处差异；\n"
+            "- 图片（含 DDS）：显示缩略预览，并可用默认应用打开；\n"
+            "- 其他二进制：显示大小、SHA-256 与首个不同字节位置。\n",
+        )
+
+    # ----------------------------------------------------------------- browse
+    def _initial_dir(self, var: tk.StringVar) -> str:
+        raw = var.get().strip()
+        if raw:
+            candidate = Path(raw).expanduser()
+            if candidate.is_dir():
+                return str(candidate)
+            if candidate.parent.is_dir():
+                return str(candidate.parent)
+        return str(Path.home())
+
+    def _browse_dir(self, var: tk.StringVar, title: str) -> None:
+        selected = filedialog.askdirectory(
+            parent=self, title=title, initialdir=self._initial_dir(var)
+        )
+        if selected:
+            var.set(selected)
+
+    def _browse_old(self) -> None:
+        self._browse_dir(self.old_var, "选择左侧（旧）目录")
+
+    def _browse_new(self) -> None:
+        self._browse_dir(self.new_var, "选择右侧（新）目录")
+
+    # -------------------------------------------------------------- execution
+    def _set_busy(self, busy: bool) -> None:
+        self._running = busy
+        for widget, _kind in self._form_entries:
+            if busy:
+                widget.state(["disabled"])
+            else:
+                widget.state(["!disabled"])
+        for widget in (self.metadata_check, self.show_same_check):
+            if busy:
+                widget.state(["disabled"])
+            else:
+                widget.state(["!disabled"])
+        if busy:
+            self.start_button.state(["disabled"])
+        else:
+            self.start_button.state(["!disabled"])
+
+    def _start_compare(self) -> None:
+        if self._running:
+            return
+        old_raw = self.old_var.get().strip()
+        new_raw = self.new_var.get().strip()
+        for label, raw in (("左侧目录", old_raw), ("右侧目录", new_raw)):
+            if not raw:
+                messagebox.showwarning("缺少目录", f"请选择{label}。", parent=self)
+                return
+            if not Path(raw).expanduser().is_dir():
+                messagebox.showwarning(
+                    "目录不存在", f"{label}不存在：\n{raw}", parent=self
+                )
+                return
+        patterns = [
+            item.strip()
+            for item in self.include_var.get().replace(";", ",").split(",")
+            if item.strip()
+        ]
+        metadata_only = bool(self.metadata_only_var.get())
+        self._report = None
+        self._shown_iid = None
+        self.save_button.state(["disabled"])
+        self.summary_var.set("正在对比…")
+        self.status_var.set("准备对比…")
+        self._set_busy(True)
+        self._queue = queue.Queue()
+
+        def worker() -> None:
+            try:
+                report = compare_directories(
+                    old_raw,
+                    new_raw,
+                    include_patterns=patterns,
+                    metadata_only=metadata_only,
+                    progress=lambda message: self._queue.put(("progress", message)),
+                )
+                self._queue.put(("done", report))
+            except Exception as error:  # noqa: BLE001 - surfaced in the dialog
+                self._queue.put(("error", f"{type(error).__name__}: {error}"))
+
+        threading.Thread(target=worker, daemon=True).start()
+        self.after(80, self._poll_queue)
+
+    def _poll_queue(self) -> None:
+        if not self.winfo_exists():
+            return
+        finished = False
+        try:
+            while True:
+                kind, payload = self._queue.get_nowait()
+                if kind == "progress":
+                    self.status_var.set(str(payload))
+                elif kind == "done":
+                    self._finish(payload)
+                    finished = True
+                elif kind == "error":
+                    self._finish_error(str(payload))
+                    finished = True
+        except queue.Empty:
+            pass
+        if self._running and not finished:
+            self.after(80, self._poll_queue)
+
+    def _finish_error(self, message: str) -> None:
+        self._set_busy(False)
+        self.status_var.set("对比失败")
+        self.summary_var.set("对比失败")
+        self.detail.show_message("对比失败", message)
+        messagebox.showerror("对比失败", message, parent=self)
+
+    def _render_report(self, report: dict[str, Any]) -> None:
+        self._finish(report)
+
+    def _finish(self, report: dict[str, Any]) -> None:
+        self._report = report
+        self._shown_iid = None
+        summary = report.get("summary", {})
+        mode = "仅元数据" if report.get("mode") == "metadata" else "内容哈希"
+        total = summary.get("total_files", 0)
+        self.summary_var.set(
+            f"{mode}：新增 {summary.get('files_added', 0)} / 移除 {summary.get('files_removed', 0)} / "
+            f"变化 {summary.get('files_changed', 0)} / 相同 {summary.get('files_same', 0)}"
+            + (
+                f"（同大小待确认 {summary.get('files_same_size', 0)}）"
+                if report.get("mode") == "metadata"
+                else ""
+            )
+            + f" · 共 {total} 个文件"
+        )
+        self.status_var.set("对比完成")
+        self._all_rows = []
+        old_root = Path(report["old"]["directory"])
+        new_root = Path(report["new"]["directory"])
+        for item in report.get("files", []):
+            row = dict(item)
+            relative = str(item.get("path", ""))
+            old_path = old_root / relative
+            new_path = new_root / relative
+            row["_old_path"] = str(old_path) if old_path.is_file() else None
+            row["_new_path"] = str(new_path) if new_path.is_file() else None
+            self._all_rows.append(row)
+        self._populate_tree(select_first=True)
+        self._set_busy(False)
+        self.save_button.state(["!disabled"])
+
+    def _visible_rows(self) -> list[dict[str, Any]]:
+        if self.show_same_var.get():
+            return list(self._all_rows)
+        return [
+            row
+            for row in self._all_rows
+            if row.get("status") not in {"same", "same_size"}
+        ]
+
+    def _populate_tree(self, *, select_first: bool) -> None:
+        previous_path = None
+        if self.tree.selection():
+            old_iid = self.tree.selection()[0]
+            previous_path = self._rows_by_iid.get(old_iid, {}).get("path")
+        for iid in self.tree.get_children():
+            self.tree.delete(iid)
+        self._rows_by_iid = {}
+        visible = self._visible_rows()
+        target_iid = None
+        for index, row in enumerate(visible, start=1):
+            iid = f"r{index}"
+            self._rows_by_iid[iid] = row
+            status = str(row.get("status", "error"))
+            self.tree.insert(
+                "",
+                "end",
+                iid=iid,
+                values=(
+                    STATUS_LABELS.get(status, status),
+                    row.get("path", ""),
+                    format_byte_size(row.get("old_size")),
+                    format_byte_size(row.get("new_size")),
+                ),
+                tags=(status,),
+            )
+            if previous_path is not None and row.get("path") == previous_path:
+                target_iid = iid
+        if target_iid is None and select_first and visible:
+            target_iid = "r1"
+        if target_iid is not None:
+            self.tree.selection_set(target_iid)
+            self.tree.focus(target_iid)
+            self._show_iid(target_iid)
+            self.tree.see(target_iid)
+        else:
+            self._shown_iid = None
+            if self._report is not None:
+                if self._all_rows:
+                    self.detail.show_message(
+                        "没有需要显示的文件",
+                        "当前筛选下没有新增 / 移除 / 变化的文件。\n"
+                        "勾选“显示相同文件”可以查看全部文件。",
+                    )
+                else:
+                    self.detail.show_message("没有匹配的文件", "两个目录中都没有符合筛选条件的文件。")
+
+    def _on_toggle_same(self) -> None:
+        if self._report is None:
+            return
+        self._populate_tree(select_first=True)
+
+    def _on_select(self, _event: tk.Event | None = None) -> None:
+        selection = self.tree.selection()
+        if not selection:
+            return
+        iid = selection[0]
+        if iid == self._shown_iid:
+            return
+        self._show_iid(iid)
+
+    def _show_iid(self, iid: str) -> None:
+        row = self._rows_by_iid.get(iid)
+        if row is None:
+            return
+        self._shown_iid = iid
+        self._render_detail(row)
+
+    # ------------------------------------------------------------- detail view
+    def _open_external(self, path: Path) -> None:
+        try:
+            if path.suffix.lower() == ".dds":
+                data = path.read_bytes()
+                image = decode_image_bytes(data)
+                temp_dir = Path(tempfile.gettempdir()) / "th06nc-diff-preview"
+                temp_dir.mkdir(parents=True, exist_ok=True)
+                target = temp_dir / (path.stem + ".png")
+                image.save(target, "PNG")
+                _open_with_default_app(target)
+            else:
+                _open_with_default_app(path)
+        except Exception as error:  # noqa: BLE001 - reported in a dialog
+            messagebox.showerror("无法打开文件", f"{path}\n\n{error}", parent=self)
+
+    def _open_location(self, path: Path) -> None:
+        try:
+            _open_folder(path)
+        except Exception as error:  # noqa: BLE001
+            messagebox.showerror("无法打开位置", f"{path}\n\n{error}", parent=self)
+
+    def _render_detail(self, row: dict[str, Any]) -> None:
+        relative = str(row.get("path", ""))
+        status = str(row.get("status", "error"))
+        old_path = Path(row["_old_path"]) if row.get("_old_path") else None
+        new_path = Path(row["_new_path"]) if row.get("_new_path") else None
+        old_exists = old_path is not None and old_path.is_file()
+        new_exists = new_path is not None and new_path.is_file()
+
+        open_left = (lambda p=old_path: self._open_external(p)) if old_exists else None
+        open_right = (lambda p=new_path: self._open_external(p)) if new_exists else None
+        location_path = new_path if new_exists else (old_path if old_exists else None)
+        open_location = (
+            (lambda p=location_path: self._open_location(p)) if location_path else None
+        )
+
+        old_bytes = self._read_file(old_path) if old_exists else None
+        new_bytes = self._read_file(new_path) if new_exists else None
+        size_meta = (
+            f"{STATUS_LABELS.get(status, status)} · 旧 {format_byte_size(row.get('old_size'))}"
+            f" → 新 {format_byte_size(row.get('new_size'))}"
+        )
+
+        # 1) Text-like files: original formatting is preserved (CSV/JSON/code).
+        old_text: str | None = None
+        new_text: str | None = None
+        texts_ok = True
+        for data in (old_bytes, new_bytes):
+            if data is None:
+                continue
+            text, _encoding = decode_text(data)
+            if text is None:
+                texts_ok = False
+                break
+        if texts_ok:
+            if old_bytes is not None:
+                old_text, _ = decode_text(old_bytes)
+            if new_bytes is not None:
+                new_text, _ = decode_text(new_bytes)
+            if (old_bytes is not None and len(old_bytes) > TEXT_PREVIEW_LIMIT) or (
+                new_bytes is not None and len(new_bytes) > TEXT_PREVIEW_LIMIT
+            ):
+                self.detail.show_message(
+                    relative,
+                    "文件超过内嵌逐行对比的大小限制（8 MiB）。\n"
+                    "可以使用“用默认应用打开”查看，或使用“筛选”只比较需要的文件。",
+                    meta=size_meta,
+                    open_left=open_left,
+                    open_right=open_right,
+                    open_location=open_location,
+                )
+                return
+            old_meta = self._text_side_meta(old_bytes, old_exists)
+            new_meta = self._text_side_meta(new_bytes, new_exists)
+            self.detail.show_text_diff(
+                relative,
+                old_text,
+                new_text,
+                old_title="左侧 / 旧",
+                new_title="右侧 / 新",
+                old_meta=old_meta,
+                new_meta=new_meta,
+                meta=size_meta,
+                open_left=open_left,
+                open_right=open_right,
+                open_location=open_location,
+            )
+            return
+
+        # 2) Image previews (including DDS decoded natively).
+        suffix = Path(relative).suffix.lower()
+        image_candidate = suffix in IMAGE_SUFFIXES or any(
+            _looks_like_image(data) for data in (old_bytes, new_bytes) if data
+        )
+        if image_candidate:
+            old_image = None
+            new_image = None
+            old_error = ""
+            new_error = ""
+            if old_bytes is not None:
+                try:
+                    old_image = decode_image_bytes(old_bytes, suffix)
+                except Exception as error:  # noqa: BLE001
+                    old_error = str(error)
+            if new_bytes is not None:
+                try:
+                    new_image = decode_image_bytes(new_bytes, suffix)
+                except Exception as error:  # noqa: BLE001
+                    new_error = str(error)
+            if old_image is not None or new_image is not None:
+                old_meta = self._image_side_meta(old_image, old_bytes, old_exists, old_error)
+                new_meta = self._image_side_meta(new_image, new_bytes, new_exists, new_error)
+                self.detail.show_image_pair(
+                    relative,
+                    old_image,
+                    new_image,
+                    old_title="左侧 / 旧",
+                    new_title="右侧 / 新",
+                    old_meta=old_meta,
+                    new_meta=new_meta,
+                    meta=size_meta,
+                    open_left=open_left,
+                    open_right=open_right,
+                    open_location=open_location,
+                )
+                return
+
+        # 3) Binary metadata.
+        lines = [f"路径：{relative}", f"状态：{STATUS_LABELS.get(status, status)}"]
+        if old_bytes is not None:
+            lines.append(
+                f"左侧：{format_byte_size(len(old_bytes))}  SHA-256 {_sha256_bytes(old_bytes)}"
+            )
+        else:
+            lines.append("左侧：不存在")
+        if new_bytes is not None:
+            lines.append(
+                f"右侧：{format_byte_size(len(new_bytes))}  SHA-256 {_sha256_bytes(new_bytes)}"
+            )
+        else:
+            lines.append("右侧：不存在")
+        if old_bytes is not None and new_bytes is not None:
+            offset = first_difference_offset(old_bytes, new_bytes)
+            if offset is None:
+                lines.append("内容：完全相同")
+            else:
+                lines.append(f"首个不同字节偏移：{offset} (0x{offset:X})")
+        self.detail.show_message(
+            relative,
+            "\n".join(lines) + "\n",
+            meta=size_meta + " · 二进制或非文本文件",
+            open_left=open_left,
+            open_right=open_right,
+            open_location=open_location,
+        )
+
+    @staticmethod
+    def _read_file(path: Path | None) -> bytes | None:
+        if path is None:
+            return None
+        try:
+            return path.read_bytes()
+        except OSError:
+            return None
+
+    @staticmethod
+    def _text_side_meta(data: bytes | None, exists: bool) -> str:
+        if not exists or data is None:
+            return "（该版本没有此文件）"
+        return f"{format_byte_size(len(data))} · {decode_text(data)[1]}"
+
+    @staticmethod
+    def _image_side_meta(
+        image: Image.Image | None,
+        data: bytes | None,
+        exists: bool,
+        error: str = "",
+    ) -> str:
+        if not exists or data is None:
+            return "（该版本没有此文件）"
+        if image is None:
+            return f"无法预览：{error}" if error else "无法预览"
+        return f"{image.width}×{image.height} · {format_byte_size(len(data))}"
+
+    # ------------------------------------------------------------------ report
+    def _write_report(self, path: Path) -> None:
+        if self._report is None:
+            raise Th06Error("还没有可保存的对比结果")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(
+            json.dumps(self._report, ensure_ascii=False, indent=2) + "\n",
+            encoding="utf-8",
+            newline="\n",
+        )
+
+    def _save_report(self) -> None:
+        if self._report is None:
+            return
+        selected = filedialog.asksaveasfilename(
+            parent=self,
+            title="保存目录对比报告",
+            defaultextension=".json",
+            initialfile="th06nc-dir-diff.json",
+            filetypes=[("JSON 报告", "*.json"), ("所有文件", "*.*")],
+        )
+        if not selected:
+            return
+        try:
+            self._write_report(Path(selected))
+        except Exception as error:  # noqa: BLE001
+            messagebox.showerror("保存失败", str(error), parent=self)
+        else:
+            self.status_var.set(f"报告已保存：{selected}")
+
+    def _on_close(self) -> None:
+        if self._running:
+            messagebox.showinfo(
+                "正在对比", "对比仍在运行，请等待完成后再关闭。", parent=self
+            )
+            return
+        self.destroy()
+
+    def show(self) -> None:
+        self.update_idletasks()
+        try:
+            parent = self.master
+            width = self.winfo_width() or 1220
+            height = self.winfo_height() or 840
+            x = parent.winfo_rootx() + max(0, (parent.winfo_width() - width) // 2)
+            y = parent.winfo_rooty() + max(0, (parent.winfo_height() - height) // 2)
+            self.geometry(f"+{x}+{y}")
+        except tk.TclError:
+            pass
+        self.lift()
+        self.focus_set()
+
+
+def _pick_font_family(root: tk.Misc) -> str:
+    available = set(tkfont.families(root))
+    if sys.platform == "win32":
+        candidates = ("Microsoft YaHei UI", "Microsoft YaHei", "Segoe UI")
+    elif sys.platform == "darwin":
+        candidates = ("PingFang SC", "Hiragino Sans GB", "Helvetica Neue")
+    else:
+        candidates = ("Noto Sans CJK SC", "WenQuanYi Micro Hei", "DejaVu Sans")
+    for candidate in candidates:
+        if candidate in available:
+            return candidate
+    return tkfont.nametofont("TkDefaultFont").actual("family")
+
+
+def _pick_mono_family(root: tk.Misc) -> str:
+    available = set(tkfont.families(root))
+    for candidate in ("Cascadia Mono", "Consolas", "JetBrains Mono", "DejaVu Sans Mono"):
+        if candidate in available:
+            return candidate
+    return tkfont.nametofont("TkFixedFont").actual("family")

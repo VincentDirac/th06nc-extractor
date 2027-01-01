@@ -1,6 +1,6 @@
 [project]
 name = "th06nc-extractor"
-version = "0.3.1"
+version = "0.4.0"
 description = "TH06 New Classic resource extractor with a unified pipeline, desktop GUI and standalone builds"
 readme = "README.md"
 authors = [{ name = "VincentDirac", email = "VincentDirac@qq.com" }]

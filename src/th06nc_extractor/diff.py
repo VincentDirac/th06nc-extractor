@@ -163,6 +163,41 @@ def _diff_translation_bytes(
     return _diff_localization_maps(old_map, new_map)
 
 
+def load_package_resource(
+    game_dir: Path | str,
+    package_file: str | None,
+    resource_name: str,
+    *,
+    executable: str = "th06nc.exe",
+    data_subdir: str = "data",
+) -> bytes | None:
+    """Decode one resource from a game's PKGL package on demand.
+
+    Used by the GUI diff viewer to compare a selected resource without
+    re-running the full comparison or extracting anything to disk.
+    """
+    if not package_file:
+        return None
+    files = discover_game(game_dir, executable=executable, data_subdir=data_subdir)
+    if files.data_dir is None:
+        return None
+    package_path = files.data_dir / package_file
+    if not package_path.is_file():
+        target = package_file.casefold()
+        for candidate in files.packages:
+            if candidate.name.casefold() == target:
+                package_path = candidate
+                break
+        else:
+            return None
+    raw, _seed, _index_size, records = read_package(package_path)
+    wanted = resource_name.casefold()
+    for record in records:
+        if str(record["name"]).casefold() == wanted:
+            return _decode_record(raw, record)
+    return None
+
+
 def _extract_payload(
     extract_root: Path,
     package_name: str,

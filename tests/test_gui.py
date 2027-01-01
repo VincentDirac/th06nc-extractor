@@ -1,8 +1,11 @@
 from __future__ import annotations
 
 import json
+import shutil
+from pathlib import Path
 
 import pytest
+from PIL import Image
 
 tk = pytest.importorskip("tkinter")
 
@@ -56,9 +59,22 @@ def test_diff_dialog_render_and_save_report(tk_root, synthetic_game, tmp_path):
             metadata_only=True,
         )
         dialog._render_report(report)
-        text = dialog.result_text.get("1.0", "end")
-        assert "版本对比" in text
+        assert "资源：新增 0 / 变化 0 / 移除 0 / 相同 0" in dialog.summary_var.get()
+        assert "同大小 5" in dialog.summary_var.get()
         assert not dialog.save_button.instate(["disabled"])
+        # Same-sized resources are hidden by default; toggling shows them.
+        dialog.show_same_var.set(True)
+        dialog._on_toggle_same()
+        values = [dialog.tree.item(iid, "values") for iid in dialog.tree.get_children()]
+        assert any("localization.msgpack" in value[1] for value in values)
+        target = next(
+            iid
+            for iid in dialog.tree.get_children()
+            if "localization.msgpack" in dialog.tree.item(iid, "values")[1]
+        )
+        dialog._show_iid(target)
+        assert dialog.detail._text_diff is not None
+        assert "こんにちは" in dialog.detail._text_diff.left_content.get("1.0", "end")
 
         output = tmp_path / "diff.json"
         dialog._write_report(output)
@@ -156,3 +172,195 @@ def test_resource_selection_dialog_explicit_all_packages(tk_root, synthetic_game
                 dialog.destroy()
         except tk.TclError:
             pass
+
+
+def test_diff_dialog_shows_decoded_localization_json(
+    tk_root, synthetic_game, tmp_path
+):
+    import msgpack
+
+    from helpers import RESOURCE_CONTENTS, build_pkgl
+    from th06nc_extractor.diff import compare_games
+    from th06nc_extractor.gui import DiffDialog
+
+    new_game = tmp_path / "new" / "game"
+    shutil.copytree(synthetic_game.game_dir, new_game)
+    resources = dict(RESOURCE_CONTENTS)
+    resources["localization.msgpack"] = msgpack.packb(
+        {
+            "greeting": {"ja": "こんにちは", "zh-CN": "您好"},
+            "extra": {"ja": "追加", "zh-CN": "新增"},
+        },
+        use_bin_type=True,
+    )
+    build_pkgl(new_game / "data" / "th06CM.dat", resources)
+    report = compare_games(
+        synthetic_game.game_dir,
+        new_game,
+        include_patterns=["localization.msgpack"],
+    )
+    dialog = DiffDialog(
+        tk_root,
+        initial_old=str(synthetic_game.game_dir),
+        initial_new=str(new_game),
+    )
+    try:
+        dialog._render_report(report)
+        tk_root.update_idletasks()
+        children = dialog.tree.get_children()
+        assert len(children) == 1
+        assert "localization.msgpack" in dialog.tree.item(children[0], "values")[1]
+        text_diff = dialog.detail._text_diff
+        assert text_diff is not None
+        assert "规范 JSON" in dialog.detail.meta_var.get()
+        old_text = text_diff.left_content.get("1.0", "end")
+        new_text = text_diff.right_content.get("1.0", "end")
+        assert "你好" in old_text and "您好" in new_text
+        assert "新增" in new_text
+        assert '"greeting"' in new_text and '"extra"' in new_text
+
+        materialized = dialog._materialize_row(dialog._current_row, "new")
+        assert materialized is not None
+        assert materialized.suffix == ".json"
+        assert "您好" in materialized.read_text(encoding="utf-8")
+    finally:
+        try:
+            if dialog.winfo_exists():
+                dialog.destroy()
+        except tk.TclError:
+            pass
+
+
+def test_directory_diff_dialog_line_diff_and_image_preview(tk_root, tmp_path):
+    from th06nc_extractor.diff_gui import DirectoryDiffDialog
+    from th06nc_extractor.filediff import compare_directories
+
+    left = tmp_path / "left"
+    right = tmp_path / "right"
+    (left / "loc").mkdir(parents=True)
+    (right / "loc").mkdir(parents=True)
+    (left / "pic").mkdir()
+    (right / "pic").mkdir()
+    (left / "loc" / "localization_ja_zh-CN.csv").write_text(
+        "key,ja,zh-CN\nMD_00_DESC,説明,旧翻译\nKEEP,同じ,保持\n",
+        encoding="utf-8-sig",
+    )
+    (right / "loc" / "localization_ja_zh-CN.csv").write_text(
+        "key,ja,zh-CN\nMD_00_DESC,説明,新翻译\nKEEP,同じ,保持\nNEW_KEY,追加,新增\n",
+        encoding="utf-8-sig",
+    )
+    Image.new("RGB", (8, 8), (255, 0, 0)).save(left / "pic" / "x.png")
+    Image.new("RGB", (8, 8), (0, 255, 0)).save(right / "pic" / "x.png")
+    (left / "same.txt").write_text("same\n", encoding="utf-8")
+    (right / "same.txt").write_text("same\n", encoding="utf-8")
+    (left / "bin.dat").write_bytes(b"\x00\x01\x02")
+    (right / "bin.dat").write_bytes(b"\x00\x09\x02")
+
+    report = compare_directories(left, right)
+    dialog = DirectoryDiffDialog(tk_root, initial_old=str(left), initial_new=str(right))
+    try:
+        dialog._render_report(report)
+        tk_root.update_idletasks()
+        values = [dialog.tree.item(iid, "values") for iid in dialog.tree.get_children()]
+        assert [value[1] for value in values] == [
+            "bin.dat",
+            "loc/localization_ja_zh-CN.csv",
+            "pic/x.png",
+        ]
+        assert values[0][0] == "变化"
+
+        csv_iid = next(
+            iid
+            for iid in dialog.tree.get_children()
+            if dialog.tree.item(iid, "values")[1].endswith(".csv")
+        )
+        dialog._show_iid(csv_iid)
+        text_diff = dialog.detail._text_diff
+        assert text_diff is not None
+        assert "旧翻译" in text_diff.left_content.get("1.0", "end")
+        assert "新翻译" in text_diff.right_content.get("1.0", "end")
+        assert "新增" in text_diff.right_content.get("1.0", "end")
+        assert text_diff.change_starts
+        assert dialog.detail.next_button.instate(["!disabled"])
+        before = text_diff._change_index
+        dialog.detail._next()
+        assert text_diff._change_index == (before + 1) % len(text_diff.change_starts)
+
+        image_iid = next(
+            iid
+            for iid in dialog.tree.get_children()
+            if dialog.tree.item(iid, "values")[1].endswith(".png")
+        )
+        dialog._show_iid(image_iid)
+        tk_root.update_idletasks()
+        assert dialog.detail._text_diff is None
+        assert len(dialog.detail._images) == 2
+        assert dialog.detail.meta_var.get().startswith("变化")
+
+        dialog.show_same_var.set(True)
+        dialog._on_toggle_same()
+        assert len(dialog.tree.get_children()) == 4
+
+        report_path = tmp_path / "dir-diff.json"
+        dialog._write_report(report_path)
+        saved = json.loads(report_path.read_text(encoding="utf-8"))
+        assert saved["format"] == "th06nc-dir-diff-v1"
+        assert saved["summary"]["files_changed"] == 3
+    finally:
+        try:
+            if dialog.winfo_exists():
+                dialog.destroy()
+        except tk.TclError:
+            pass
+
+
+def test_directory_diff_dialog_opens_external_file(
+    tk_root, tmp_path, monkeypatch
+):
+    from th06nc_extractor import diff_gui
+    from th06nc_extractor.diff_gui import DirectoryDiffDialog
+
+    left = tmp_path / "left"
+    right = tmp_path / "right"
+    left.mkdir()
+    right.mkdir()
+    Image.new("RGB", (4, 4), (255, 0, 0)).save(left / "a.png")
+    Image.new("RGB", (4, 4), (0, 0, 255)).save(right / "a.png")
+    opened: list[Path] = []
+    monkeypatch.setattr(diff_gui, "_open_with_default_app", lambda path: opened.append(path))
+    dialog = DirectoryDiffDialog(tk_root, initial_old=str(left), initial_new=str(right))
+    try:
+        from th06nc_extractor.filediff import compare_directories
+
+        dialog._render_report(compare_directories(left, right))
+        dialog._open_external(left / "a.png")
+        assert opened == [left / "a.png"]
+        # For DDS, a decoded temporary PNG is opened so ordinary image viewers work.
+        dds = left / "dds.dds"
+        from helpers import make_dds_bgra
+
+        dds.write_bytes(make_dds_bgra())
+        opened.clear()
+        dialog._open_external(dds)
+        assert len(opened) == 1
+        assert opened[0].suffix.lower() == ".png"
+        assert opened[0].is_file()
+    finally:
+        try:
+            if dialog.winfo_exists():
+                dialog.destroy()
+        except tk.TclError:
+            pass
+
+
+def test_app_opens_directory_diff_dialog(tk_root, tmp_path, monkeypatch):
+    from th06nc_extractor.gui import DirectoryDiffDialog, ExtractorApp
+
+    app = ExtractorApp(tk_root, config_path=tmp_path / "gui-dir-diff.toml")
+    app.output_var.set(str(tmp_path))
+    created = []
+    monkeypatch.setattr(DirectoryDiffDialog, "show", lambda self: created.append(self))
+    app._open_dir_diff_dialog()
+    assert len(created) == 1
+    assert created[0].old_var.get() == str(tmp_path)
+

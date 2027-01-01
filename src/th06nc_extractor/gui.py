@@ -3,12 +3,16 @@
 from __future__ import annotations
 
 import argparse
+import base64
 import copy
+import hashlib
+import io
 import json
 import os
 import queue
 import subprocess
 import sys
+import tempfile
 import threading
 import traceback
 from datetime import datetime
@@ -18,15 +22,35 @@ from typing import Any
 import tkinter as tk
 from tkinter import filedialog, font as tkfont, messagebox, ttk
 
+from PIL import Image, ImageDraw
+
 from . import __version__
 from .config import AppConfig, default_config_path, load_config, save_config
-from .diff import compare_games, format_diff_summary
+from .diff import compare_games, load_package_resource
+from .diff_gui import (
+    DirectoryDiffDialog,
+    DiffDetailPanel,
+    IMAGE_SUFFIXES,
+    STATUS_LABELS,
+    _looks_like_image,
+    _open_folder,
+    _open_with_default_app,
+)
 from .discovery import discover_game, normalize_game_dir
 from .ecl import resolve_thecl
 from .errors import ConfigError, Th06Error
+from .filediff import (
+    TEXT_PREVIEW_LIMIT,
+    decode_resource_text,
+    first_difference_offset,
+    format_byte_size,
+    localization_map,
+)
+from .msgpack_codec import decode_bytes as decode_msgpack_bytes
 from .pipeline import ProgressEvent, run_pipeline, resolve_output_dir
-from .pkgl import read_package
+from .pkgl import read_package, safe_name
 from .resources import resource_selected
+from .textures import decode_image_bytes
 
 BG = "#f1f5f9"
 CARD = "#ffffff"
@@ -412,8 +436,12 @@ class DiffDialog(tk.Toplevel):
         super().__init__(parent)
         self.title("版本对比（不落盘）")
         self.configure(bg=BG)
-        self.geometry("980x760")
-        self.minsize(780, 580)
+        screen_width = self.winfo_screenwidth()
+        screen_height = self.winfo_screenheight()
+        width = min(1220, max(940, screen_width - 80))
+        height = min(840, max(620, screen_height - 120))
+        self.geometry(f"{width}x{height}")
+        self.minsize(min(940, width), min(620, height))
         try:
             self.transient(parent)
         except tk.TclError:
@@ -422,6 +450,11 @@ class DiffDialog(tk.Toplevel):
         self._running = False
         self._report: dict[str, Any] | None = None
         self._extracted_dir: Path | None = None
+        self._all_rows: list[dict[str, Any]] = []
+        self._rows_by_iid: dict[str, dict[str, Any]] = {}
+        self._shown_iid: str | None = None
+        self._current_row: dict[str, Any] | None = None
+        self._blob_cache: dict[tuple[str, str, str, str], bytes | None] = {}
 
         self.old_var = tk.StringVar(value=initial_old)
         self.new_var = tk.StringVar(value=initial_new)
@@ -437,6 +470,7 @@ class DiffDialog(tk.Toplevel):
             except OSError:
                 pass
         self.metadata_only_var = tk.BooleanVar(value=False)
+        self.show_same_var = tk.BooleanVar(value=False)
         self.extract_var = tk.BooleanVar(value=False)
         self.png_var = tk.BooleanVar(value=False)
         self.status_var = tk.StringVar(value="请选择旧版本和新版本游戏目录")
@@ -600,35 +634,86 @@ class DiffDialog(tk.Toplevel):
         result_card = ttk.Frame(outer, style="Card.TFrame", padding=8)
         result_card.grid(row=4, column=0, sticky="nsew", pady=(8, 0))
         result_card.columnconfigure(0, weight=1)
-        result_card.rowconfigure(0, weight=1)
-        result_frame = tk.Frame(result_card, bg=CARD)
-        result_frame.grid(row=0, column=0, sticky="nsew")
-        result_frame.columnconfigure(0, weight=1)
-        result_frame.rowconfigure(0, weight=1)
-        self.result_text = tk.Text(
-            result_frame,
-            height=12,
-            wrap="word",
-            bg="#f8fafc",
+        result_card.rowconfigure(1, weight=1)
+
+        summary_bar = tk.Frame(result_card, bg=CARD)
+        summary_bar.grid(row=0, column=0, sticky="ew", pady=(0, 6))
+        summary_bar.columnconfigure(0, weight=1)
+        self.summary_var = tk.StringVar(value="尚未对比")
+        tk.Label(
+            summary_bar,
+            textvariable=self.summary_var,
+            bg=CARD,
             fg=TEXT,
-            relief="flat",
-            borderwidth=0,
-            padx=10,
-            pady=8,
-            font=(self._mono_family(), 9),
-            state="disabled",
+            font=(self._font_family(), 9, "bold"),
+            anchor="w",
+            justify="left",
+        ).grid(row=0, column=0, sticky="w")
+        self.show_same_check = ttk.Checkbutton(
+            summary_bar,
+            text="显示未变化资源",
+            variable=self.show_same_var,
+            style="Card.TCheckbutton",
+            command=self._on_toggle_same,
         )
-        self.result_text.grid(row=0, column=0, sticky="nsew")
-        scrollbar = ttk.Scrollbar(
-            result_frame, orient="vertical", command=self.result_text.yview
+        self.show_same_check.grid(row=0, column=1, sticky="e")
+
+        paned = tk.PanedWindow(
+            result_card,
+            orient="horizontal",
+            bg=BORDER,
+            bd=0,
+            sashwidth=5,
+            sashrelief="flat",
+            showhandle=False,
         )
-        scrollbar.grid(row=0, column=1, sticky="ns")
-        self.result_text.configure(yscrollcommand=scrollbar.set)
-        self._set_result(
+        paned.grid(row=1, column=0, sticky="nsew")
+
+        list_frame = tk.Frame(paned, bg=CARD)
+        list_frame.grid_columnconfigure(0, weight=1)
+        list_frame.grid_rowconfigure(0, weight=1)
+        self.tree = ttk.Treeview(
+            list_frame,
+            columns=("status", "path", "old", "new"),
+            show="headings",
+            selectmode="browse",
+        )
+        self.tree.heading("status", text="状态")
+        self.tree.heading("path", text="资源")
+        self.tree.heading("old", text="旧大小")
+        self.tree.heading("new", text="新大小")
+        self.tree.column("status", width=64, minwidth=56, stretch=False, anchor="center")
+        self.tree.column("path", width=270, minwidth=150, stretch=True)
+        self.tree.column("old", width=74, minwidth=56, stretch=False, anchor="e")
+        self.tree.column("new", width=74, minwidth=56, stretch=False, anchor="e")
+        self.tree.grid(row=0, column=0, sticky="nsew")
+        tree_y = ttk.Scrollbar(list_frame, orient="vertical", command=self.tree.yview)
+        tree_y.grid(row=0, column=1, sticky="ns")
+        tree_x = ttk.Scrollbar(list_frame, orient="horizontal", command=self.tree.xview)
+        tree_x.grid(row=1, column=0, sticky="ew")
+        self.tree.configure(yscrollcommand=tree_y.set, xscrollcommand=tree_x.set)
+        self.tree.tag_configure("added", foreground=SUCCESS)
+        self.tree.tag_configure("removed", foreground=DANGER)
+        self.tree.tag_configure("changed", foreground=WARNING)
+        self.tree.tag_configure("error", foreground=DANGER)
+        self.tree.tag_configure("same", foreground=MUTED)
+        self.tree.tag_configure("same_size", foreground=MUTED)
+        self.tree.bind("<<TreeviewSelect>>", self._on_tree_select)
+
+        self.detail = DiffDetailPanel(
+            paned,
+            font_family=self._font_family(),
+            mono_family=self._mono_family(),
+        )
+        paned.add(list_frame, minsize=280, stretch="never", width=340)
+        paned.add(self.detail, minsize=500, stretch="always")
+        self.detail.show_message(
+            "版本对比",
             "选择旧版本和新版本目录后点击“开始对比”。\n\n"
-            "- 默认比较解压后的内容哈希，不会把整个游戏解包到磁盘。\n"
-            "- 需要只看翻译差异时，筛选填 localization.msgpack。\n"
-            "- 需要拆出感兴趣的更新贴图时，筛选填 *.dds 或具体名字，并勾选提取与 PNG。\n"
+            "- 默认在内存中比较解包后的内容哈希，不会把整个游戏解包到磁盘；\n"
+            "- 对比完成后在左侧选择资源，即可在右侧查看逐行差异；\n"
+            "- 本地化 MessagePack 会自动解码为规范 JSON 后逐行对比，ECL 会反汇编后对比；\n"
+            "- 需要对比具体 CSV / JSON / 代码文件时，可用主界面的“目录对比…”。\n",
         )
 
     def _browse_old(self) -> None:
@@ -703,11 +788,430 @@ class DiffDialog(tk.Toplevel):
             self.start_button.state(["!disabled"])
             self._toggle_extract()
 
-    def _set_result(self, text: str) -> None:
-        self.result_text.configure(state="normal")
-        self.result_text.delete("1.0", "end")
-        self.result_text.insert("1.0", text)
-        self.result_text.configure(state="disabled")
+    def _reset_results(self) -> None:
+        for iid in self.tree.get_children():
+            self.tree.delete(iid)
+        self._rows_by_iid = {}
+        self._all_rows = []
+        self._shown_iid = None
+        self._current_row = None
+        self._blob_cache = {}
+        self.summary_var.set("正在对比…")
+        self.detail.show_message("正在对比", "正在读取并比较两个版本，请稍候…\n")
+
+    def _on_toggle_same(self) -> None:
+        if self._report is None:
+            return
+        self._populate_tree(select_first=True)
+
+    def _on_tree_select(self, _event: tk.Event | None = None) -> None:
+        selection = self.tree.selection()
+        if not selection:
+            return
+        iid = selection[0]
+        if iid == self._shown_iid:
+            return
+        self._show_iid(iid)
+
+    @staticmethod
+    def _collect_rows(report: dict[str, Any]) -> list[dict[str, Any]]:
+        rows: list[dict[str, Any]] = []
+        for package in report.get("packages", []):
+            package_name = str(package.get("package", ""))
+            old_file = package.get("old_file")
+            new_file = package.get("new_file")
+            for resource in package.get("resources", []):
+                name = str(resource.get("name", ""))
+                rows.append(
+                    {
+                        "key": f"resource:{package_name}:{name}",
+                        "kind": "resource",
+                        "status": str(resource.get("status", "error")),
+                        "path": f"{package_name}/{name}",
+                        "name": name,
+                        "package": package_name,
+                        "old_file": old_file,
+                        "new_file": new_file,
+                        "old_size": resource.get("old_size"),
+                        "new_size": resource.get("new_size"),
+                        "old_sha256": resource.get("old_sha256"),
+                        "new_sha256": resource.get("new_sha256"),
+                        "error": resource.get("error"),
+                    }
+                )
+        for loose in report.get("loose_files", []):
+            path = str(loose.get("path", ""))
+            rows.append(
+                {
+                    "key": f"loose:{path}",
+                    "kind": "loose",
+                    "status": str(loose.get("status", "error")),
+                    "path": f"data/{path}",
+                    "name": path,
+                    "old_size": loose.get("old_size"),
+                    "new_size": loose.get("new_size"),
+                    "old_sha256": loose.get("old_sha256"),
+                    "new_sha256": loose.get("new_sha256"),
+                }
+            )
+        executable = report.get("executable") or {}
+        if executable.get("status"):
+            old_path = executable.get("old_path")
+            new_path = executable.get("new_path")
+            display = Path(old_path or new_path or "th06nc.exe").name
+            rows.append(
+                {
+                    "key": "executable",
+                    "kind": "exe",
+                    "status": str(executable.get("status", "error")),
+                    "path": display,
+                    "name": display,
+                    "old_path": old_path,
+                    "new_path": new_path,
+                    "old_size": executable.get("old_size"),
+                    "new_size": executable.get("new_size"),
+                    "old_sha256": executable.get("old_sha256"),
+                    "new_sha256": executable.get("new_sha256"),
+                }
+            )
+        return rows
+
+    def _visible_rows(self) -> list[dict[str, Any]]:
+        if self.show_same_var.get():
+            return list(self._all_rows)
+        return [
+            row
+            for row in self._all_rows
+            if row.get("status") not in {"same", "same_size"}
+        ]
+
+    def _populate_tree(self, *, select_first: bool = False) -> None:
+        previous_key = self._current_row.get("key") if self._current_row else None
+        for iid in self.tree.get_children():
+            self.tree.delete(iid)
+        self._rows_by_iid = {}
+        self._shown_iid = None
+        self._current_row = None
+        visible = self._visible_rows()
+        target_iid: str | None = None
+        for index, row in enumerate(visible, start=1):
+            iid = f"r{index}"
+            self._rows_by_iid[iid] = row
+            status = str(row.get("status", "error"))
+            self.tree.insert(
+                "",
+                "end",
+                iid=iid,
+                values=(
+                    STATUS_LABELS.get(status, status),
+                    row.get("path", ""),
+                    format_byte_size(row.get("old_size")),
+                    format_byte_size(row.get("new_size")),
+                ),
+                tags=(status,),
+            )
+            if previous_key is not None and row.get("key") == previous_key:
+                target_iid = iid
+        if target_iid is None and select_first and visible:
+            target_iid = "r1"
+        if target_iid is not None:
+            self.tree.selection_set(target_iid)
+            self.tree.focus(target_iid)
+            self.tree.see(target_iid)
+            self._show_iid(target_iid)
+        elif self._report is not None:
+            if self._all_rows:
+                self.detail.show_message(
+                    "没有需要显示的资源",
+                    "当前筛选下没有新增 / 移除 / 变化的资源。\n"
+                    "勾选“显示未变化资源”可以查看全部资源。",
+                )
+            else:
+                self.detail.show_message(
+                    "没有匹配的资源", "所选资源包 / 筛选条件下没有可比较的资源。"
+                )
+
+    def _show_iid(self, iid: str) -> None:
+        row = self._rows_by_iid.get(iid)
+        if row is None:
+            return
+        self._shown_iid = iid
+        self._current_row = row
+        self._render_detail(row)
+
+    # -------------------------------------------------------------- detail data
+    def _load_blob(self, row: dict[str, Any], side: str) -> bytes | None:
+        key = (
+            side,
+            str(row.get("kind")),
+            str(row.get("package", "")),
+            str(row.get("name", "")),
+        )
+        if key in self._blob_cache:
+            return self._blob_cache[key]
+        data: bytes | None = None
+        report = self._report or {}
+        info = report.get(side) or {}
+        try:
+            if row.get("kind") == "resource":
+                game_dir = info.get("game_dir")
+                package_file = row.get(f"{side}_file")
+                if game_dir and package_file:
+                    data = load_package_resource(
+                        game_dir, package_file, str(row.get("name", ""))
+                    )
+            elif row.get("kind") == "loose":
+                data_dir = info.get("data_dir")
+                if data_dir:
+                    path = Path(str(data_dir)) / str(row.get("name", ""))
+                    if path.is_file():
+                        data = path.read_bytes()
+            elif row.get("kind") == "exe":
+                path_raw = row.get(f"{side}_path")
+                if path_raw:
+                    path = Path(str(path_raw))
+                    if path.is_file():
+                        data = path.read_bytes()
+        except Exception:  # noqa: BLE001 - shown as missing/warning in detail
+            data = None
+        self._blob_cache[key] = data
+        return data
+
+    @staticmethod
+    def _decoded_side(name: str, data: bytes | None, missing_label: str):
+        if data is None:
+            return None, missing_label, ""
+        text, label = decode_resource_text(name, data)
+        if text is None:
+            return None, f"无法按文本解码：{label}", label
+        return text, f"{label} · {format_byte_size(len(data))}", label
+
+    def _render_detail(self, row: dict[str, Any]) -> None:
+        status = str(row.get("status", "error"))
+        display = str(row.get("path") or row.get("name") or "")
+        name = str(row.get("name") or display)
+        old_data = self._load_blob(row, "old")
+        new_data = self._load_blob(row, "new")
+        open_left = (
+            (lambda r=row: self._open_row_external(r, "old")) if old_data is not None else None
+        )
+        open_right = (
+            (lambda r=row: self._open_row_external(r, "new")) if new_data is not None else None
+        )
+        open_location = lambda r=row: self._open_row_location(r)
+        size_meta = (
+            f"{STATUS_LABELS.get(status, status)} · 旧 {format_byte_size(row.get('old_size'))}"
+            f" → 新 {format_byte_size(row.get('new_size'))}"
+        )
+
+        if row.get("error") and old_data is None and new_data is None:
+            self.detail.show_message(
+                display,
+                f"读取 / 解码失败：\n{row.get('error')}\n",
+                meta=size_meta,
+                open_location=open_location,
+            )
+            return
+
+        # 1) Text-like resources.  MessagePack and ECL are decoded to readable
+        #    text first so the comparison is line based, not byte based.
+        old_text, old_meta, old_label = self._decoded_side(
+            name, old_data, "（旧版本不存在）"
+        )
+        new_text, new_meta, new_label = self._decoded_side(
+            name, new_data, "（新版本不存在）"
+        )
+        has_data = old_data is not None or new_data is not None
+        text_ok = has_data
+        if old_data is not None and old_text is None:
+            text_ok = False
+        if new_data is not None and new_text is None:
+            text_ok = False
+        if text_ok:
+            if (old_data is not None and len(old_data) > TEXT_PREVIEW_LIMIT) or (
+                new_data is not None and len(new_data) > TEXT_PREVIEW_LIMIT
+            ) or len(old_text or "") > 4_000_000 or len(new_text or "") > 4_000_000:
+                self.detail.show_message(
+                    display,
+                    "文件超过内嵌逐行对比的大小限制。\n"
+                    "可以使用“用默认应用打开左侧 / 右侧”查看，或用筛选条件减少比较范围。",
+                    meta=size_meta,
+                    open_left=open_left,
+                    open_right=open_right,
+                    open_location=open_location,
+                )
+                return
+            note = ""
+            suffix = Path(name).suffix.lower()
+            if suffix == ".msgpack":
+                is_localization = False
+                for blob in (old_data, new_data):
+                    if blob is None:
+                        continue
+                    try:
+                        decoded = decode_msgpack_bytes(blob, name)
+                    except Exception:  # noqa: BLE001
+                        continue
+                    if localization_map(decoded) is not None:
+                        is_localization = True
+                        break
+                note = (
+                    "本地化 MessagePack 已解码为规范 JSON 后逐行对比"
+                    if is_localization
+                    else "MessagePack 已解码为规范 JSON 后逐行对比"
+                )
+            elif suffix == ".ecl":
+                note = "ECL 已用内置反汇编器转换后逐行对比"
+            self.detail.show_text_diff(
+                display,
+                old_text,
+                new_text,
+                old_title="旧版本",
+                new_title="新版本",
+                old_meta=old_meta,
+                new_meta=new_meta,
+                meta=" · ".join(part for part in (size_meta, note) if part),
+                open_left=open_left,
+                open_right=open_right,
+                open_location=open_location,
+            )
+            return
+
+        # 2) Image preview (DDS via native decoder, other formats via Pillow).
+        suffix = Path(name).suffix.lower()
+        image_candidate = suffix in IMAGE_SUFFIXES or any(
+            _looks_like_image(data) for data in (old_data, new_data) if data
+        )
+        if image_candidate:
+            old_image = None
+            new_image = None
+            old_error = ""
+            new_error = ""
+            if old_data is not None:
+                try:
+                    old_image = decode_image_bytes(old_data, suffix)
+                except Exception as error:  # noqa: BLE001
+                    old_error = str(error)
+            if new_data is not None:
+                try:
+                    new_image = decode_image_bytes(new_data, suffix)
+                except Exception as error:  # noqa: BLE001
+                    new_error = str(error)
+            if old_image is not None or new_image is not None:
+                def image_meta(image, data, missing: str, error: str) -> str:
+                    if data is None:
+                        return missing
+                    if image is None:
+                        return f"无法预览：{error}" if error else "无法预览"
+                    return (
+                        f"{image.width}×{image.height} · {format_byte_size(len(data))}"
+                    )
+
+                self.detail.show_image_pair(
+                    display,
+                    old_image,
+                    new_image,
+                    old_title="旧版本",
+                    new_title="新版本",
+                    old_meta=image_meta(old_image, old_data, "（旧版本不存在）", old_error),
+                    new_meta=image_meta(new_image, new_data, "（新版本不存在）", new_error),
+                    meta=size_meta + (" · DDS 原生解码预览" if suffix == ".dds" else ""),
+                    open_left=open_left,
+                    open_right=open_right,
+                    open_location=open_location,
+                )
+                return
+
+        # 3) Binary metadata.
+        lines = [f"资源：{display}", f"状态：{STATUS_LABELS.get(status, status)}"]
+        if old_data is not None:
+            lines.append(
+                f"旧版本：{format_byte_size(len(old_data))}  SHA-256 {hashlib.sha256(old_data).hexdigest()}"
+            )
+        else:
+            lines.append("旧版本：不存在")
+        if new_data is not None:
+            lines.append(
+                f"新版本：{format_byte_size(len(new_data))}  SHA-256 {hashlib.sha256(new_data).hexdigest()}"
+            )
+        else:
+            lines.append("新版本：不存在")
+        if old_data is not None and new_data is not None:
+            offset = first_difference_offset(old_data, new_data)
+            if offset is None:
+                lines.append("内容：完全相同")
+            else:
+                lines.append(f"首个不同字节偏移：{offset} (0x{offset:X})")
+        if row.get("error"):
+            lines.append(f"错误：{row.get('error')}")
+        lines.append("\n该资源不是可逐行比较的文本 / 图片，可用“用默认应用打开”查看原始字节。")
+        self.detail.show_message(
+            display,
+            "\n".join(lines) + "\n",
+            meta=size_meta + " · 二进制资源",
+            open_left=open_left,
+            open_right=open_right,
+            open_location=open_location,
+        )
+
+    def _materialize_row(self, row: dict[str, Any], side: str) -> Path | None:
+        data = self._load_blob(row, side)
+        if data is None:
+            return None
+        name = str(row.get("name") or row.get("path") or "resource.bin")
+        suffix = Path(name).suffix.lower()
+        root = Path(tempfile.gettempdir()) / "th06nc-diff-preview" / side
+        kind = str(row.get("kind"))
+        if kind == "resource":
+            folder = root / safe_name(str(row.get("package", "package")), "package")
+        elif kind == "loose":
+            folder = root / "loose"
+        else:
+            folder = root / "exe"
+        base = safe_name(Path(name).name, "resource.bin")
+        folder.mkdir(parents=True, exist_ok=True)
+
+        if suffix == ".dds":
+            try:
+                image = decode_image_bytes(data, suffix)
+            except Exception:  # noqa: BLE001 - fall through to raw bytes
+                pass
+            else:
+                target = folder / (Path(base).stem + ".png")
+                image.save(target, "PNG")
+                return target
+        if suffix in {".msgpack", ".ecl"}:
+            text, _label = decode_resource_text(name, data)
+            if text is not None:
+                target = folder / (Path(base).stem + (".json" if suffix == ".msgpack" else ".asm"))
+                target.write_text(text, encoding="utf-8", newline="\n")
+                return target
+        target = folder / base
+        target.write_bytes(data)
+        return target
+
+    def _open_row_external(self, row: dict[str, Any], side: str) -> None:
+        try:
+            target = self._materialize_row(row, side)
+            if target is None:
+                return
+            _open_with_default_app(target)
+        except Exception as error:  # noqa: BLE001
+            messagebox.showerror(
+                "无法打开文件", f"{row.get('path', '')}\n\n{error}", parent=self
+            )
+
+    def _open_row_location(self, row: dict[str, Any]) -> None:
+        try:
+            side = "new" if self._load_blob(row, "new") is not None else "old"
+            target = self._materialize_row(row, side)
+            if target is None:
+                return
+            _open_folder(target)
+        except Exception as error:  # noqa: BLE001
+            messagebox.showerror(
+                "无法打开位置", f"{row.get('path', '')}\n\n{error}", parent=self
+            )
 
     def _start_compare(self) -> None:
         if self._running:
@@ -758,9 +1262,10 @@ class DiffDialog(tk.Toplevel):
         ]
         self._extracted_dir = extract_dir
         self._report = None
+        self._blob_cache = {}
         self.save_button.state(["disabled"])
         self.open_button.state(["disabled"])
-        self._set_result("")
+        self._reset_results()
         self.status_var.set("准备对比…")
         self._set_busy(True)
         self._queue = queue.Queue()
@@ -806,25 +1311,62 @@ class DiffDialog(tk.Toplevel):
 
     def _finish(self, report: dict[str, Any]) -> None:
         self._report = report
-        self._set_result(format_diff_summary(report, limit=60))
+        self._blob_cache = {}
+        self._all_rows = self._collect_rows(report)
+        self._current_row = None
+        self._shown_iid = None
+        summary = report.get("summary", {})
+        parts = [
+            "资源：新增 {0} / 变化 {1} / 移除 {2} / 相同 {3} / 同大小 {4}".format(
+                summary.get("resources_added", 0),
+                summary.get("resources_changed", 0),
+                summary.get("resources_removed", 0),
+                summary.get("resources_same", 0),
+                summary.get("resources_same_size", 0),
+            ),
+            "外部文件：新增 {0} / 变化 {1} / 移除 {2}".format(
+                summary.get("loose_added", 0),
+                summary.get("loose_changed", 0),
+                summary.get("loose_removed", 0),
+            ),
+        ]
+        if any(
+            summary.get(key)
+            for key in (
+                "translation_keys_added",
+                "translation_keys_removed",
+                "translation_keys_changed",
+            )
+        ):
+            parts.append(
+                "翻译：+{0} key / -{1} key / 修改 {2} key（{3} 个语言单元格）".format(
+                    summary.get("translation_keys_added", 0),
+                    summary.get("translation_keys_removed", 0),
+                    summary.get("translation_keys_changed", 0),
+                    summary.get("translation_cells_changed", 0),
+                )
+            )
+        self.summary_var.set(" · ".join(parts))
         self.status_var.set(
             "对比完成：资源新增 {0} / 变化 {1} / 移除 {2}".format(
-                report.get("summary", {}).get("resources_added", 0),
-                report.get("summary", {}).get("resources_changed", 0),
-                report.get("summary", {}).get("resources_removed", 0),
+                summary.get("resources_added", 0),
+                summary.get("resources_changed", 0),
+                summary.get("resources_removed", 0),
             )
         )
         self._set_busy(False)
         self.save_button.state(["!disabled"])
-        if self._extracted_dir is not None and report.get("summary", {}).get("extracted_files", 0):
+        if self._extracted_dir is not None and summary.get("extracted_files", 0):
             self.open_button.state(["!disabled"])
         else:
             self.open_button.state(["disabled"])
+        self._populate_tree(select_first=True)
 
     def _finish_error(self, message: str) -> None:
         self.status_var.set("对比失败")
+        self.summary_var.set("对比失败")
         self._set_busy(False)
-        self._set_result(f"对比失败：\n{message}\n")
+        self.detail.show_message("对比失败", f"{message}\n")
         messagebox.showerror("对比失败", message, parent=self)
 
     def _render_report(self, report: dict[str, Any]) -> None:
@@ -884,8 +1426,10 @@ class DiffDialog(tk.Toplevel):
         self.update_idletasks()
         try:
             parent = self.master
-            x = parent.winfo_rootx() + max(0, (parent.winfo_width() - 980) // 2)
-            y = parent.winfo_rooty() + max(0, (parent.winfo_height() - 760) // 2)
+            width = self.winfo_width() or 1220
+            height = self.winfo_height() or 840
+            x = parent.winfo_rootx() + max(0, (parent.winfo_width() - width) // 2)
+            y = parent.winfo_rooty() + max(0, (parent.winfo_height() - height) // 2)
             self.geometry(f"+{x}+{y}")
         except tk.TclError:
             pass
@@ -964,6 +1508,108 @@ class ExtractorApp:
             except tk.TclError:
                 pass
 
+    def _configure_checkbutton_style(self, style: ttk.Style, family: str) -> None:
+        """Draw our own check indicator.
+
+        Tk 9's clam theme renders the selected checkbutton indicator as an
+        "×"-looking glyph, which is easily mistaken for "unchecked".  Using a
+        small generated image pair keeps the checked state unambiguous at any
+        DPI (and the old ``indicatorcolor`` option no longer exists in Tk 9's
+        clam theme).
+        """
+        pixels_per_inch = float(self.root.winfo_fpixels("1i") or 96)
+        size = max(16, int(round(16 * pixels_per_inch / 96)))
+
+        def indicator(*, checked: bool, disabled: bool) -> tk.PhotoImage:
+            scale = 4
+            canvas = size * scale
+            image = Image.new("RGBA", (canvas, canvas), (0, 0, 0, 0))
+            draw = ImageDraw.Draw(image)
+            if disabled:
+                border = "#93c5fd" if checked else "#cbd5e1"
+                fill = "#93c5fd" if checked else "#f1f5f9"
+            else:
+                border = ACCENT if checked else "#94a3b8"
+                fill = ACCENT if checked else "#ffffff"
+            draw.rounded_rectangle(
+                [2 * scale, 2 * scale, canvas - 2 * scale, canvas - 2 * scale],
+                radius=3 * scale,
+                fill=fill,
+                outline=border,
+                width=scale,
+            )
+            if checked:
+                draw.line(
+                    [
+                        (canvas * 0.27, canvas * 0.52),
+                        (canvas * 0.44, canvas * 0.69),
+                        (canvas * 0.75, canvas * 0.33),
+                    ],
+                    fill="#ffffff",
+                    width=2 * scale,
+                    joint="curve",
+                )
+            image = image.resize((size, size), Image.Resampling.LANCZOS)
+            buffer = io.BytesIO()
+            image.save(buffer, "PNG")
+            return tk.PhotoImage(data=base64.b64encode(buffer.getvalue()).decode("ascii"))
+
+        normal = indicator(checked=False, disabled=False)
+        checked = indicator(checked=True, disabled=False)
+        disabled = indicator(checked=False, disabled=True)
+        disabled_checked = indicator(checked=True, disabled=True)
+        self._checkbutton_images = [normal, checked, disabled, disabled_checked]
+        element = f"CardCheck{id(self)}.indicator"
+        try:
+            style.element_create(
+                element,
+                "image",
+                str(normal),
+                ("selected", str(checked)),
+                ("disabled", str(disabled)),
+                ("disabled", "selected", str(disabled_checked)),
+                border=0,
+                sticky="w",
+            )
+            style.layout(
+                "Card.TCheckbutton",
+                [
+                    (
+                        "Checkbutton.padding",
+                        {
+                            "sticky": "nswe",
+                            "children": [
+                                (element, {"side": "left", "sticky": ""}),
+                                (
+                                    "Checkbutton.focus",
+                                    {
+                                        "side": "left",
+                                        "sticky": "w",
+                                        "children": [
+                                            ("Checkbutton.label", {"sticky": "nswe"})
+                                        ],
+                                    },
+                                ),
+                            ],
+                        },
+                    )
+                ],
+            )
+        except tk.TclError:
+            pass
+        style.configure(
+            "Card.TCheckbutton",
+            background=CARD,
+            foreground=TEXT,
+            font=(family, 10),
+            padding=(0, 2),
+        )
+        style.map(
+            "Card.TCheckbutton",
+            background=[("active", CARD)],
+            foreground=[("disabled", "#94a3b8")],
+        )
+
     def _configure_styles(self) -> None:
         style = ttk.Style(self.root)
         try:
@@ -986,18 +1632,7 @@ class ExtractorApp:
             foreground=MUTED,
             font=(family, 9),
         )
-        style.configure(
-            "Card.TCheckbutton",
-            background=CARD,
-            foreground=TEXT,
-            font=(family, 10),
-        )
-        style.map(
-            "Card.TCheckbutton",
-            background=[("active", CARD)],
-            foreground=[("disabled", "#94a3b8")],
-            indicatorcolor=[("selected", ACCENT), ("!selected", "#ffffff")],
-        )
+        self._configure_checkbutton_style(style, family)
         style.configure(
             "Accent.TButton",
             background=ACCENT,
@@ -1243,16 +1878,26 @@ class ExtractorApp:
         self.output_hint.grid(
             row=3, column=1, columnspan=2, sticky="w", pady=(4, 0)
         )
+        diff_actions = ttk.Frame(inner, style="Card.TFrame")
+        diff_actions.grid(row=4, column=1, columnspan=2, sticky="w", pady=(8, 0))
         self.diff_button = ttk.Button(
-            inner,
+            diff_actions,
             text="版本对比（不解包）…",
             style="Secondary.TButton",
             command=self._open_diff_dialog,
         )
-        self.diff_button.grid(row=4, column=1, sticky="w", pady=(8, 0))
+        self.diff_button.pack(side="left")
+        self.dir_diff_button = ttk.Button(
+            diff_actions,
+            text="目录对比…",
+            style="Secondary.TButton",
+            command=self._open_dir_diff_dialog,
+        )
+        self.dir_diff_button.pack(side="left", padx=(10, 0))
         ttk.Label(
             inner,
-            text="只读比较两个游戏版本：翻译逐 key 差异、贴图等资源的增删改，并可只提取新增 / 变化的文件。",
+            text="版本对比：在内存中比较两个游戏版本，点击资源查看逐行差异（本地化自动解码为 JSON，ECL 反汇编），并可只提取新增 / 变化的文件。\n"
+            "目录对比：逐文件比较任意两个目录（如两版解包后的 CSV / JSON），点击就能逐行看差异；图片可预览并用系统默认应用打开。",
             style="Hint.TLabel",
             wraplength=720,
             justify="left",
@@ -1688,6 +2333,14 @@ class ExtractorApp:
         dialog = DiffDialog(
             self.root,
             initial_old=self.game_var.get().strip(),
+        )
+        dialog.show()
+
+    def _open_dir_diff_dialog(self) -> None:
+        initial_old = self.output_var.get().strip() or self.game_var.get().strip()
+        dialog = DirectoryDiffDialog(
+            self.root,
+            initial_old=initial_old,
         )
         dialog.show()
 

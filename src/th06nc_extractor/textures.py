@@ -7,6 +7,7 @@ kept only as an optional fallback for exotic formats that neither path covers.
 
 from __future__ import annotations
 
+import io
 import os
 import shutil
 import struct
@@ -242,6 +243,17 @@ def _decode_native_image(
         Image.frombytes("RGBA", (layout.width, layout.height), bytes(rgba)),
         f"native-{layout.codec}",
     )
+
+
+def decode_image_bytes(data: bytes, suffix: str = "") -> Image.Image:
+    """Decode DDS (native BC/uncompressed) or common image bytes to RGBA."""
+    if data[:4] == DDS_MAGIC:
+        layout = _dds_info(data)
+        image, _decoder = _decode_native_image(data, layout)
+        return image
+    with Image.open(io.BytesIO(data)) as image:
+        image.load()
+        return image.convert("RGBA")
 
 
 def _save_png_atomic(image: Image.Image, destination: Path) -> None:

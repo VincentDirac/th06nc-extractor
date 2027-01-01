@@ -155,3 +155,25 @@ def test_convert_dds_invalid_inputs(tmp_path):
     unsupported.write_bytes(bytes(header) + b"\x00" * 16)
     result = convert_dds(unsupported, tmp_path / "x.png", ffmpeg=None)
     assert not result.ok
+
+
+def test_decode_image_bytes_dds_and_png(tmp_path):
+    import io
+
+    from helpers import make_dds_bgra, make_dds_bc1
+
+    from th06nc_extractor.textures import decode_image_bytes
+
+    bc1 = decode_image_bytes(make_dds_bc1())
+    assert bc1.size == (4, 4)
+    assert bc1.getpixel((0, 0)) == (255, 0, 0, 255)
+
+    bgra = decode_image_bytes(make_dds_bgra())
+    assert bgra.size == (2, 2)
+    assert bgra.getpixel((0, 0)) == (255, 0, 0, 255)
+
+    buffer = io.BytesIO()
+    Image.new("RGB", (3, 2), (0, 255, 0)).save(buffer, "PNG")
+    png = decode_image_bytes(buffer.getvalue(), ".png")
+    assert png.size == (3, 2)
+    assert png.getpixel((1, 1)) == (0, 255, 0, 255)
