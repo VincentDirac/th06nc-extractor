@@ -362,7 +362,7 @@ wheels = [
 
 [[package]]
 name = "th06nc-extractor"
-version = "0.4.2"
+version = "0.5.0"
 source = { editable = "." }
 dependencies = [
     { name = "msgpack" },
