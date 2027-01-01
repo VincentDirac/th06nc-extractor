@@ -115,6 +115,42 @@ def _make_compare_icon(size: int = 64) -> Image.Image:
     return image.resize((size, size), Image.Resampling.LANCZOS)
 
 
+class FileDiffWindow(tk.Toplevel):
+    """Dedicated, maximizable window for inspecting one file/resource diff."""
+
+    def __init__(
+        self,
+        parent: tk.Misc,
+        *,
+        title: str,
+        font_family: str,
+        mono_family: str,
+    ) -> None:
+        super().__init__(parent)
+        self.title(f"文件对比 - {title}")
+        self.configure(bg=BG)
+        screen_width = self.winfo_screenwidth()
+        screen_height = self.winfo_screenheight()
+        width = min(1300, max(900, screen_width - 60))
+        height = min(880, max(560, screen_height - 80))
+        self.geometry(f"{width}x{height}")
+        self.minsize(min(820, width), min(520, height))
+        self.resizable(True, True)
+        outer = tk.Frame(self, bg=BG)
+        outer.pack(fill="both", expand=True, padx=10, pady=8)
+        outer.grid_columnconfigure(0, weight=1)
+        outer.grid_rowconfigure(0, weight=1)
+        self.detail = DiffDetailPanel(
+            outer, font_family=font_family, mono_family=mono_family
+        )
+        self.detail.grid(row=0, column=0, sticky="nsew")
+
+    def show(self) -> None:
+        self.update_idletasks()
+        self.lift()
+        self.focus_set()
+
+
 class EmptyState(tk.Frame):
     """Centered empty/placeholder card used before any comparison result."""
 
@@ -449,6 +485,7 @@ class DiffDetailPanel(tk.Frame):
             "right": None,
             "location": None,
         }
+        self._popout_handler: Callable[[], None] | None = None
 
         self.grid_columnconfigure(0, weight=1)
         self.grid_rowconfigure(2, weight=1)
@@ -510,6 +547,15 @@ class DiffDetailPanel(tk.Frame):
             command=self._open_location,
         )
         self.open_location_button.grid(row=0, column=5, padx=(2, 0))
+        self.popout_button = ttk.Button(
+            toolbar,
+            text="独立窗口",
+            style="Tool.TButton",
+            command=self._popout,
+        )
+        self.popout_button.grid(row=0, column=6, padx=(2, 0))
+        self.popout_button.state(["disabled"])
+
         self.body = tk.Frame(self, bg=CARD)
         self.body.grid(row=2, column=0, sticky="nsew", padx=8, pady=(0, 8))
         self.body.grid_columnconfigure(0, weight=1)
@@ -580,6 +626,19 @@ class DiffDetailPanel(tk.Frame):
         callback = self._handlers.get("location")
         if callback is not None:
             callback()
+
+    def set_popout(self, callback: Callable[[], None] | None) -> None:
+        self._popout_handler = callback
+        if callback is None:
+            self.popout_button.configure(command="")
+            self.popout_button.state(["disabled"])
+        else:
+            self.popout_button.configure(command=self._popout)
+            self.popout_button.state(["!disabled"])
+
+    def _popout(self) -> None:
+        if self._popout_handler is not None:
+            self._popout_handler()
 
     # ------------------------------------------------------------------ public
     def show_message(
@@ -764,6 +823,7 @@ class DirectoryDiffDialog(tk.Toplevel):
         self._all_rows: list[dict[str, Any]] = []
         self._rows_by_iid: dict[str, dict[str, Any]] = {}
         self._shown_iid: str | None = None
+        self._current_row: dict[str, Any] | None = None
 
         self.old_var = tk.StringVar(value=initial_old)
         self.new_var = tk.StringVar(value=initial_new)
@@ -960,10 +1020,12 @@ class DirectoryDiffDialog(tk.Toplevel):
         self.tree.tag_configure("same", foreground=MUTED)
         self.tree.tag_configure("same_size", foreground=MUTED)
         self.tree.bind("<<TreeviewSelect>>", self._on_select)
+        self.tree.bind("<Double-1>", self._on_tree_double_click)
 
         self.detail = DiffDetailPanel(
             paned, font_family=self.font_family, mono_family=self.mono_family
         )
+        self.detail.set_popout(self._open_current_in_window)
         paned.add(list_frame, minsize=300, stretch="never", width=360)
         paned.add(self.detail, minsize=480, stretch="always")
         self._set_empty(
@@ -1218,7 +1280,33 @@ class DirectoryDiffDialog(tk.Toplevel):
         if row is None:
             return
         self._shown_iid = iid
+        self._current_row = row
         self._render_detail(row)
+
+    def _on_tree_double_click(self, event: tk.Event) -> None:
+        iid = self.tree.identify_row(event.y)
+        if not iid:
+            return
+        row = self._rows_by_iid.get(iid)
+        if row is None:
+            return
+        self.tree.selection_set(iid)
+        self._show_iid(iid)
+        self._open_file_diff_window(row)
+
+    def _open_current_in_window(self) -> None:
+        if self._current_row is not None:
+            self._open_file_diff_window(self._current_row)
+
+    def _open_file_diff_window(self, row: dict[str, Any]) -> None:
+        window = FileDiffWindow(
+            self,
+            title=str(row.get("path", "")),
+            font_family=self.font_family,
+            mono_family=self.mono_family,
+        )
+        self._render_detail(row, panel=window.detail)
+        window.show()
 
     # ------------------------------------------------------------- detail view
     def _open_external(self, path: Path) -> None:

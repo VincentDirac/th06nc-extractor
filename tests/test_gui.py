@@ -238,6 +238,18 @@ def test_diff_dialog_shows_decoded_localization_json(
         assert materialized is not None
         assert materialized.suffix == ".json"
         assert "您好" in materialized.read_text(encoding="utf-8")
+
+        from th06nc_extractor.diff_gui import FileDiffWindow
+
+        dialog._open_current_in_window()
+        tk_root.update_idletasks()
+        windows = [
+            child for child in dialog.winfo_children() if isinstance(child, FileDiffWindow)
+        ]
+        assert len(windows) == 1
+        assert windows[0].detail._text_diff is not None
+        assert "您好" in windows[0].detail._text_diff.right_content.get("1.0", "end")
+        windows[0].destroy()
     finally:
         try:
             if dialog.winfo_exists():
@@ -390,3 +402,39 @@ def test_app_opens_directory_diff_dialog(tk_root, tmp_path, monkeypatch):
     assert created[0].old_var.get() == str(tmp_path)
 
 
+
+def test_directory_diff_popout_file_window(tk_root, tmp_path):
+    from th06nc_extractor.diff_gui import DirectoryDiffDialog, FileDiffWindow
+    from th06nc_extractor.filediff import compare_directories
+
+    left = tmp_path / "left"
+    right = tmp_path / "right"
+    left.mkdir()
+    right.mkdir()
+    (left / "x.json").write_text('{"a": 1}\n', encoding="utf-8")
+    (right / "x.json").write_text('{"a": 2}\n', encoding="utf-8")
+    dialog = DirectoryDiffDialog(tk_root, initial_old=str(left), initial_new=str(right))
+    try:
+        dialog._render_report(compare_directories(left, right))
+        assert not dialog.detail.popout_button.instate(["disabled"])
+        dialog._open_current_in_window()
+        tk_root.update_idletasks()
+        windows = [
+            child for child in dialog.winfo_children() if isinstance(child, FileDiffWindow)
+        ]
+        assert len(windows) == 1
+        window = windows[0]
+        assert window.title().startswith("文件对比 - x.json")
+        assert all(window.wm_resizable())
+        assert not window.transient()
+        text_diff = window.detail._text_diff
+        assert text_diff is not None
+        assert '"a": 1' in text_diff.left_content.get("1.0", "end")
+        assert '"a": 2' in text_diff.right_content.get("1.0", "end")
+        window.destroy()
+    finally:
+        try:
+            if dialog.winfo_exists():
+                dialog.destroy()
+        except tk.TclError:
+            pass

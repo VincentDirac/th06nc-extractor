@@ -31,6 +31,7 @@ from .diff_gui import (
     DirectoryDiffDialog,
     DiffDetailPanel,
     EmptyState,
+    FileDiffWindow,
     IMAGE_SUFFIXES,
     STATUS_LABELS,
     _looks_like_image,
@@ -765,12 +766,14 @@ class DiffDialog(tk.Toplevel):
         self.tree.tag_configure("same", foreground=MUTED)
         self.tree.tag_configure("same_size", foreground=MUTED)
         self.tree.bind("<<TreeviewSelect>>", self._on_tree_select)
+        self.tree.bind("<Double-1>", self._on_tree_double_click)
 
         self.detail = DiffDetailPanel(
             paned,
             font_family=self._font_family(),
             mono_family=self._mono_family(),
         )
+        self.detail.set_popout(self._open_current_in_window)
         paned.add(list_frame, minsize=280, stretch="never", width=320)
         paned.add(self.detail, minsize=500, stretch="always")
         self._set_empty(
@@ -1024,6 +1027,31 @@ class DiffDialog(tk.Toplevel):
         self._shown_iid = iid
         self._current_row = row
         self._render_detail(row)
+
+    def _on_tree_double_click(self, event: tk.Event) -> None:
+        iid = self.tree.identify_row(event.y)
+        if not iid:
+            return
+        row = self._rows_by_iid.get(iid)
+        if row is None:
+            return
+        self.tree.selection_set(iid)
+        self._show_iid(iid)
+        self._open_file_diff_window(row)
+
+    def _open_current_in_window(self) -> None:
+        if self._current_row is not None:
+            self._open_file_diff_window(self._current_row)
+
+    def _open_file_diff_window(self, row: dict[str, Any]) -> None:
+        window = FileDiffWindow(
+            self,
+            title=str(row.get("path") or row.get("name") or ""),
+            font_family=self._font_family(),
+            mono_family=self._mono_family(),
+        )
+        self._render_detail(row, panel=window.detail)
+        window.show()
 
     # -------------------------------------------------------------- detail data
     def _load_blob(self, row: dict[str, Any], side: str) -> bytes | None:
