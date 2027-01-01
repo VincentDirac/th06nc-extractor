@@ -196,7 +196,7 @@ uv run th06nc-extractor diff --old ... --new ... --packages th06ST,th06TL --incl
 
   - 不使用 `--include` 时导出全部原始资源；使用筛选时 `handoff.json` 会标记 `filtered: true` 且只包含选中项。
   - 同名且内容相同的重复资源（如 `ver0103.dat`）只保留一份；同名但内容不同会放进 `_conflicts/<包名>/` 并在报告中提示。
-  - 不会把 PKGL 的 `th06*.dat` 放进 handoff 目录；新典 handoff 需要 `thunpack 0.4.1+`，已实测 125 个 ANM、7 个 MSG、7 个 ECL 与 7 个对话均可正常解包。
+  - 不会把 PKGL 的 `th06*.dat` 放进 handoff 目录；新典 handoff 需要 `thunpack 0.4.1+`，MSG / ECL / 对话可正常处理；新典 / 原典的 ANM 与红魔乡系一样只有外部贴图引用（`hasData: 0`），`thunpack` 只生成 `anm/anm.txt` 元数据清单并给出警告（修复后的版本不再误报成功），ANM 贴图由本工具从 DDS 解码。`thunpack 0.4.4+` 会直接把 `.end` 结局文本转存为文本，无需 `thmsg`。
   - handoff 目录必须是空目录、尚不存在，或是本工具之前生成的目录（带 `handoff.json` 标记）；不会写入游戏目录或输出目录的保留子目录。
 
 ## 输出目录

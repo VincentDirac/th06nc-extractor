@@ -142,6 +142,9 @@ def test_handoff_filtered_new_classic_includes_executable(synthetic_game, tmp_pa
         "thunpack 0.4.1+" in item for item in handoff_summary["notes"]
     )
     assert any(
+        "仅生成 anm/anm.txt" in item for item in handoff_summary["notes"]
+    )
+    assert any(
         item.startswith("handoff:") and "仅包含" in item
         for item in summary["warnings"]
     )

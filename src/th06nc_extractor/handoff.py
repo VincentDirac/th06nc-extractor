@@ -208,7 +208,8 @@ def export_handoff(
     if game.edition != EDITION_CLASSIC:
         notes.append(
             "新典 handoff 需要 thunpack 0.4.1+（识别 th06nc.exe）；"
-            "已实测 ANM / MSG / ECL / 对话可正常解包"
+            "MSG / ECL / 对话可处理，ANM 仅生成 anm/anm.txt 元数据清单"
+            "（hasData=0，贴图由本工具从 DDS 解码）"
         )
     if patterns:
         notes.append("handoff 仅包含本次筛选出的资源，不是完整归档目录")
