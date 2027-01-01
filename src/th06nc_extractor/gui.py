@@ -453,6 +453,7 @@ class DiffDialog(tk.Toplevel):
         self._all_rows: list[dict[str, Any]] = []
         self._rows_by_iid: dict[str, dict[str, Any]] = {}
         self._shown_iid: str | None = None
+        self._select_after: str | None = None
         self._current_row: dict[str, Any] | None = None
         self._blob_cache: dict[tuple[str, str, str, str], bytes | None] = {}
 
@@ -901,7 +902,25 @@ class DiffDialog(tk.Toplevel):
         iid = selection[0]
         if iid == self._shown_iid:
             return
-        self._show_iid(iid)
+        # Debounce rapid selection changes so only the final resource is loaded.
+        if self._select_after is not None:
+            try:
+                self.after_cancel(self._select_after)
+            except tk.TclError:
+                pass
+        self._select_after = self.after(
+            80, lambda chosen=iid: self._show_selected(chosen)
+        )
+
+    def _show_selected(self, iid: str) -> None:
+        self._select_after = None
+        try:
+            if not self.winfo_exists():
+                return
+        except tk.TclError:
+            return
+        if iid in self._rows_by_iid:
+            self._show_iid(iid)
 
     @staticmethod
     def _collect_rows(report: dict[str, Any]) -> list[dict[str, Any]]:

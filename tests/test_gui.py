@@ -457,3 +457,40 @@ def test_directory_diff_popout_file_window(tk_root, tmp_path):
                 dialog.destroy()
         except tk.TclError:
             pass
+
+
+def test_detail_panel_async_large_text_diff(tk_root):
+    import time
+
+    from th06nc_extractor.diff_gui import DiffDetailPanel
+
+    panel = DiffDetailPanel(
+        tk_root, font_family="Arial", mono_family="Courier"
+    )
+    panel.pack(fill="both", expand=True)
+    try:
+        old_lines = [
+            f"line {index:05d} some reasonably long text for diffing" for index in range(6000)
+        ]
+        new_lines = list(old_lines)
+        new_lines[3000] = "line 03000 changed"
+        old_text, new_text = "\n".join(old_lines), "\n".join(new_lines)
+        assert len(old_text) + len(new_text) > 300_000
+
+        result = panel.show_text_diff("large.txt", old_text, new_text)
+        assert result is None
+        assert panel._text_diff is None  # placeholder shown while diffing
+
+        deadline = time.time() + 5
+        while panel._text_diff is None and time.time() < deadline:
+            tk_root.update()
+            time.sleep(0.01)
+        assert panel._text_diff is not None
+        assert len(panel._text_diff.rows) == 6000
+        assert panel._text_diff.change_starts
+    finally:
+        try:
+            if panel.winfo_exists():
+                panel.destroy()
+        except tk.TclError:
+            pass

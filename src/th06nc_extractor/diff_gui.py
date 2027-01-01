@@ -55,6 +55,10 @@ IMAGE_SUFFIXES = frozenset(
     {".dds", ".png", ".jpg", ".jpeg", ".bmp", ".gif", ".webp", ".tif", ".tiff"}
 )
 
+# Combined text longer than this is diffed in a worker thread so the window
+# stays responsive; smaller texts finish in a few milliseconds synchronously.
+ASYNC_TEXT_DIFF_THRESHOLD = 300_000
+
 
 def _sha256_bytes(data: bytes) -> str:
     import hashlib
@@ -357,20 +361,28 @@ class SideBySideTextDiff(tk.Frame):
         if run_tag is not None and total:
             widget.tag_add(run_tag, f"{run_start}.0", f"{total}.end")
 
-    def set_texts(self, old_text: str, new_text: str) -> None:
-        self.rows = text_diff_rows(old_text, new_text)
-        self.change_starts = change_block_starts(self.rows)
+    def set_texts(
+        self,
+        old_text: str,
+        new_text: str,
+        *,
+        rows: list[DiffRow] | None = None,
+        change_starts: list[int] | None = None,
+    ) -> None:
+        self.rows = rows if rows is not None else text_diff_rows(old_text, new_text)
+        self.change_starts = (
+            change_starts if change_starts is not None else change_block_starts(self.rows)
+        )
         self._change_index = -1
 
-        old_numbers: list[str] = []
-        new_numbers: list[str] = []
-        old_lines: list[str] = []
-        new_lines: list[str] = []
-        for row in self.rows:
-            old_numbers.append(str(row.old_no) if row.old_no is not None else "")
-            new_numbers.append(str(row.new_no) if row.new_no is not None else "")
-            old_lines.append(row.old_text)
-            new_lines.append(row.new_text)
+        old_numbers = [
+            str(row.old_no) if row.old_no is not None else "" for row in self.rows
+        ]
+        new_numbers = [
+            str(row.new_no) if row.new_no is not None else "" for row in self.rows
+        ]
+        old_lines = [row.old_text for row in self.rows]
+        new_lines = [row.new_text for row in self.rows]
 
         self._fill(self.left_gutter, old_numbers)
         self._fill(self.left_content, old_lines)
@@ -478,6 +490,7 @@ class DiffDetailPanel(tk.Frame):
         self.mono_family = mono_family
         self._images: list[ImageTk.PhotoImage] = []
         self._text_diff: SideBySideTextDiff | None = None
+        self._generation = 0
         self._handlers: dict[str, Callable[[], None] | None] = {
             "left": None,
             "right": None,
@@ -563,6 +576,8 @@ class DiffDetailPanel(tk.Frame):
 
     # -------------------------------------------------------------- primitives
     def _clear_body(self) -> None:
+        # Invalidates any background diff whose result has not been shown yet.
+        self._generation += 1
         for child in self.body.winfo_children():
             child.destroy()
         self._text_diff = None
@@ -692,6 +707,56 @@ class DiffDetailPanel(tk.Frame):
         open_left: Callable[[], None] | None = None,
         open_right: Callable[[], None] | None = None,
         open_location: Callable[[], None] | None = None,
+    ) -> SideBySideTextDiff | None:
+        old_value = old_text or ""
+        new_value = new_text or ""
+        if len(old_value) + len(new_value) > ASYNC_TEXT_DIFF_THRESHOLD:
+            self._show_text_diff_async(
+                title,
+                old_value,
+                new_value,
+                old_title=old_title,
+                new_title=new_title,
+                old_meta=old_meta,
+                new_meta=new_meta,
+                meta=meta,
+                open_left=open_left,
+                open_right=open_right,
+                open_location=open_location,
+            )
+            return None
+        return self._display_text_diff(
+            title,
+            old_value,
+            new_value,
+            text_diff_rows(old_value, new_value),
+            None,
+            old_title=old_title,
+            new_title=new_title,
+            old_meta=old_meta,
+            new_meta=new_meta,
+            meta=meta,
+            open_left=open_left,
+            open_right=open_right,
+            open_location=open_location,
+        )
+
+    def _display_text_diff(
+        self,
+        title: str,
+        old_text: str,
+        new_text: str,
+        rows: list[DiffRow],
+        change_starts: list[int] | None,
+        *,
+        old_title: str,
+        new_title: str,
+        old_meta: str,
+        new_meta: str,
+        meta: str,
+        open_left: Callable[[], None] | None,
+        open_right: Callable[[], None] | None,
+        open_location: Callable[[], None] | None,
     ) -> SideBySideTextDiff:
         self._clear_body()
         self._set_handlers(open_left, open_right, open_location)
@@ -705,7 +770,9 @@ class DiffDetailPanel(tk.Frame):
             new_meta=new_meta,
         )
         widget.grid(row=0, column=0, sticky="nsew")
-        widget.set_texts(old_text or "", new_text or "")
+        widget.set_texts(
+            old_text, new_text, rows=rows, change_starts=change_starts
+        )
         self._text_diff = widget
         self.title_var.set(title)
         self.meta_var.set("\n".join(part for part in (meta, widget.summary_text) if part))
@@ -718,6 +785,68 @@ class DiffDetailPanel(tk.Frame):
                 else None
             )
         return widget
+
+    def _show_text_diff_async(
+        self,
+        title: str,
+        old_text: str,
+        new_text: str,
+        *,
+        old_title: str,
+        new_title: str,
+        old_meta: str,
+        new_meta: str,
+        meta: str,
+        open_left: Callable[[], None] | None,
+        open_right: Callable[[], None] | None,
+        open_location: Callable[[], None] | None,
+    ) -> None:
+        lines = old_text.count("\n") + new_text.count("\n") + 2
+        self.show_message(
+            title,
+            f"文件较大（约 {lines} 行），正在后台计算逐行差异，请稍候…\n",
+            meta=meta,
+            open_left=open_left,
+            open_right=open_right,
+            open_location=open_location,
+        )
+        generation = self._generation
+        results: queue.Queue[tuple[list[DiffRow], list[int]]] = queue.Queue()
+
+        def worker() -> None:
+            rows = text_diff_rows(old_text, new_text)
+            results.put((rows, change_block_starts(rows)))
+
+        threading.Thread(target=worker, daemon=True).start()
+
+        def poll() -> None:
+            try:
+                if not self.winfo_exists() or generation != self._generation:
+                    return
+            except tk.TclError:
+                return
+            try:
+                rows, starts = results.get_nowait()
+            except queue.Empty:
+                self.after(30, poll)
+                return
+            self._display_text_diff(
+                title,
+                old_text,
+                new_text,
+                rows,
+                starts,
+                old_title=old_title,
+                new_title=new_title,
+                old_meta=old_meta,
+                new_meta=new_meta,
+                meta=meta,
+                open_left=open_left,
+                open_right=open_right,
+                open_location=open_location,
+            )
+
+        self.after(30, poll)
 
     def show_image_pair(
         self,
@@ -821,6 +950,7 @@ class DirectoryDiffDialog(tk.Toplevel):
         self._all_rows: list[dict[str, Any]] = []
         self._rows_by_iid: dict[str, dict[str, Any]] = {}
         self._shown_iid: str | None = None
+        self._select_after: str | None = None
         self._current_row: dict[str, Any] | None = None
 
         self.old_var = tk.StringVar(value=initial_old)
@@ -1271,7 +1401,25 @@ class DirectoryDiffDialog(tk.Toplevel):
         iid = selection[0]
         if iid == self._shown_iid:
             return
-        self._show_iid(iid)
+        # Debounce rapid selection changes so only the final file is loaded.
+        if self._select_after is not None:
+            try:
+                self.after_cancel(self._select_after)
+            except tk.TclError:
+                pass
+        self._select_after = self.after(
+            80, lambda chosen=iid: self._show_selected(chosen)
+        )
+
+    def _show_selected(self, iid: str) -> None:
+        self._select_after = None
+        try:
+            if not self.winfo_exists():
+                return
+        except tk.TclError:
+            return
+        if iid in self._rows_by_iid:
+            self._show_iid(iid)
 
     def _show_iid(self, iid: str) -> None:
         row = self._rows_by_iid.get(iid)
