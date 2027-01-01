@@ -342,6 +342,8 @@ uv run --group build python scripts/build_exe.py --clean
 
 也可以用 `--target cli` 或 `--target gui` 只构建其中一个。PyInstaller 的中间文件在 `build/pyinstaller/` 下。可执行文件已包含 Python 运行时、Tkinter、MessagePack、Zstandard、Pillow、`texture2ddecoder` 以及随包的 thecl 二进制；FFmpeg 仍是可选的格式兜底工具，不随包分发。
 
+构建会先在 `build/pyinstaller/dist/<target>/` 生成，再复制到 `dist/`；如果 `dist/` 里旧的可执行文件正在运行、无法覆盖，新构建会写到同目录的 `th06nc-extractor-gui-new.exe`（或对应的 `*-new` 名称）并给出提示。
+
 ## 测试与真实版本验证
 
 ```powershell

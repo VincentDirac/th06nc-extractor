@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import shutil
 import sys
 from pathlib import Path
 
@@ -60,6 +61,11 @@ def build_target(target: str, *, clean: bool) -> Path:
 
     name, windowed, source = ENTRIES[target]
     entry = _write_entry(target, name, source)
+    # Build into a staging directory so a running dist executable does not block
+    # PyInstaller's --noconfirm cleanup.
+    staging = WORK / "dist" / target
+    if staging.exists():
+        shutil.rmtree(staging)
     arguments = [
         str(entry),
         "--name",
@@ -67,7 +73,7 @@ def build_target(target: str, *, clean: bool) -> Path:
         "--onefile",
         "--noconfirm",
         "--distpath",
-        str(DIST),
+        str(staging),
         "--workpath",
         str(WORK / target),
         "--specpath",
@@ -93,9 +99,23 @@ def build_target(target: str, *, clean: bool) -> Path:
     print(f"[build] {name} ({'windowed' if windowed else 'console'})")
     pyinstaller_run(arguments)
     suffix = ".exe" if sys.platform == "win32" else ""
-    output = DIST / f"{name}{suffix}"
-    if not output.is_file():
-        raise SystemExit(f"构建失败，未找到输出文件: {output}")
+    built = staging / f"{name}{suffix}"
+    if not built.is_file():
+        raise SystemExit(f"构建失败，未找到输出文件: {built}")
+    DIST.mkdir(parents=True, exist_ok=True)
+    output = DIST / built.name
+    temporary = output.with_name(output.name + ".tmp")
+    shutil.copy2(built, temporary)
+    try:
+        os.replace(temporary, output)
+    except PermissionError:
+        # The previous build is still running (common while testing the GUI).
+        output = DIST / f"{Path(name).stem}-new{suffix}"
+        os.replace(temporary, output)
+        print(
+            f"[warn] {DIST / built.name} 正被占用（可能仍在运行），"
+            f"新构建已写入 {output}"
+        )
     return output
 
 
