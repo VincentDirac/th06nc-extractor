@@ -357,4 +357,4 @@ scripts/build_exe.py       # PyInstaller 构建脚本
 tests/                     # pytest 测试与合成数据生成器
 ```
 
-`.gitignore` 已忽略 `data/`、`manual/`、解包输出目录、`build/`、`dist/` 等本地产物。
+`.gitignore` 已忽略 `data/`、`manual/`、解包输出目录、`build/`、`dist/`、`.workbuddy/` 等本地产物。
