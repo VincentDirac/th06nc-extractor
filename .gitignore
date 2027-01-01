@@ -8,6 +8,8 @@ wheels/
 .pytest_cache/
 .ruff_cache/
 .workbuddy/
+.vscode/
+.idea/
 
 # Virtual environments
 .venv
