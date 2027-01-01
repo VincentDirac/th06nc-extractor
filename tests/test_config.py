@@ -18,6 +18,8 @@ from th06nc_extractor.errors import ConfigError
 def test_config_roundtrip(tmp_path):
     config = AppConfig(
         game_dir=str(tmp_path / "game"),
+        output_dir=str(tmp_path / "out"),
+        handoff_dir=str(tmp_path / "handoff"),
         packages=["th06CM.dat", "th06ST"],
         include_patterns=["*.ecl", " !*.dds ", ""],
         layout="package",
@@ -39,6 +41,7 @@ def test_config_roundtrip(tmp_path):
     loaded = load_config(path)
     assert loaded.to_dict() == config.to_dict()
     parsed = tomllib.loads(path.read_text(encoding="utf-8"))
+    assert parsed["handoff_dir"] == str(tmp_path / "handoff")
     assert parsed["packages"] == ["th06CM", "th06ST"]
     assert parsed["bgm_dirs"] == ["bgm", "bgm2", "extra/sub"]
     assert parsed["category_overrides"][".bin"] == "other"

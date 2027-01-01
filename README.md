@@ -69,6 +69,7 @@ uv run th06nc-extractor config set game_dir "D:\Games\TH06NC" parse_ecl true
 | --- | --- |
 | `--game DIR` | 游戏目录、EXE、data 目录或 DAT 文件 |
 | `--output DIR` | 输出目录；留空为 `<游戏目录>-extracted` |
+| `--handoff-dir DIR` | 可选：额外导出供 thunpack 直接读取的平铺原始目录（原典自动附带 `th06c.exe` 与 `handoff.json`） |
 | `--packages A,B` | 只处理指定资源包（不带 `.dat` 也可以） |
 | `--include "*.ecl,!bad*"` | 按需筛选资源，逗号分隔，`!` 表示排除；同样作用于 BGM `.opus` 文件 |
 | `--layout category\|package` | 资源目录布局，默认按类型分组 |
@@ -186,7 +187,17 @@ uv run th06nc-extractor diff --old ... --new ... --packages th06ST,th06TL --incl
 - **2002 原版 / 汉化版的标准 TH06 DAT**（`th06_*.DAT`、`th06c_*.DAT` 或单包）以及其他正作（TH07–TH20）：交给 `thunpack` 用内置 `thdat` 解包；本工具识别到这类目录时也会提示改用 `thunpack` / `thtk`。
 - **红魔乡原典 / 新典的 PKGL 归档**：由本工具原生解析（`pkgl.py`），不依赖 `thdat-nc`，并继续支持 DDS 原生解码、私有 `.opus` BGM、NC ECL 扩展指令、版本/目录对比。
 - `thunpack` 0.4.1 起可选接入第三方 `thdat-nc` 来拆 PKGL，方便把 PKGL 也纳入它的一键流程；该后端不是 `thunpack` 自带组件，DDS / 私有 OPUS / NC ECL / 对比等完整处理仍以本工具为准。
-- 如果只需要把原典目录交给 `thunpack` 做 ANM / MSG / ECL / 对话导出，可把原典解包出的原始归档成员平铺到独立目录（并保留 `th06c.exe` 作为识别标记）；后续计划由本工具提供 `handoff` 导出。
+- `run --handoff-dir DIR` 可以额外导出 **thunpack 兼容的平铺交接目录**：所有原始归档成员（不按分类 / 资源包分层）平铺在目录根下，原典会自动附带 `th06c.exe` 作为识别标记，并写入 `handoff.json`。`thunpack v0.4.x` 可直接把它当作散装 TH06 目录读取：
+
+  ```powershell
+  uv run th06nc-extractor run --game "D:\Code\th06c" --output out-th06c --handoff-dir out-th06c\handoff
+  thunpack.exe unpack out-th06c\handoff --out out-th06c-thunpack --no-clean
+  ```
+
+  - 不使用 `--include` 时导出全部原始资源；使用筛选时 `handoff.json` 会标记 `filtered: true` 且只包含选中项。
+  - 同名且内容相同的重复资源（如 `ver0103.dat`）只保留一份；同名但内容不同会放进 `_conflicts/<包名>/` 并在报告中提示。
+  - 不会把 PKGL 的 `th06*.dat` 放进 handoff 目录；新典不会自动附带 `th06nc.exe`（thunpack 尚未适配新典扩展 ECL，`thunpack_ready` 为 false）。
+  - handoff 目录必须是空目录、尚不存在，或是本工具之前生成的目录（带 `handoff.json` 标记）；不会写入游戏目录或输出目录的保留子目录。
 
 ## 输出目录
 
@@ -315,6 +326,7 @@ uv run th06nc-extractor config set game_dir "D:\Games\TH06NC" include_patterns "
 | --- | --- | --- |
 | `game_dir` | `""` | 游戏目录、EXE、data 目录或 DAT 文件 |
 | `output_dir` | `""` | 输出目录；留空为 `<游戏目录>-extracted` |
+| `handoff_dir` | `""` | 可选：平铺原始资源的 thunpack 交接目录；留空不导出，需同时启用 `extract_packages` |
 | `executable` | `"th06nc.exe"` | 要扫描资源路径的游戏可执行文件名；原典目录会自动识别为 `th06c.exe` |
 | `data_dir` | `"data"` | 新典目录内的 DAT 子目录名；原典的 PKGL 直接从游戏根目录读取 |
 | `packages` | `[]` | 只处理的资源包名列表；留空为全部 |

@@ -29,6 +29,7 @@ class AppConfig:
 
     game_dir: str = ""
     output_dir: str = ""
+    handoff_dir: str = ""
     executable: str = "th06nc.exe"
     data_dir: str = "data"
     packages: list[str] = field(default_factory=list)
@@ -92,6 +93,7 @@ class AppConfig:
         return {name: copy.deepcopy(getattr(self, name)) for name in self.field_names()}
 
     def validate(self) -> AppConfig:
+        self.handoff_dir = self.handoff_dir.strip()
         if self.layout not in VALID_LAYOUTS:
             raise ConfigError(
                 f"layout 必须是 {' 或 '.join(VALID_LAYOUTS)}，当前为 {self.layout!r}"

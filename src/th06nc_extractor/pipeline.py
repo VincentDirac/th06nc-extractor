@@ -21,6 +21,12 @@ from .discovery import EDITION_CLASSIC, GameFiles, discover_game
 from .ecl import build_th06_eclmap, resolve_thecl, run_thecl, write_ecl_outputs
 from .errors import ConfigError, DiscoveryError, PipelineCancelled
 from .exe_resources import build_exe_report, write_exe_report
+from .handoff import (
+    CONFLICTS_DIR,
+    export_handoff,
+    resolve_handoff_dir,
+    validate_handoff_destination,
+)
 from .localization import process_localization
 from .msgpack_codec import decode_file
 from .pkgl import extract_package
@@ -30,6 +36,7 @@ from .textures import TextureResult, convert_dds, resolve_ffmpeg
 OUTPUT_MARKER = ".th06nc-output"
 STAGE_WEIGHTS: dict[str, int] = {
     "packages": 35,
+    "handoff": 3,
     "exe": 5,
     "msgpack": 8,
     "localization": 4,
@@ -40,6 +47,7 @@ STAGE_WEIGHTS: dict[str, int] = {
 }
 STAGE_LABELS: dict[str, str] = {
     "packages": "解包 DAT 资源包",
+    "handoff": "导出 thunpack 兼容 handoff 目录",
     "exe": "提取 EXE 资源清单",
     "msgpack": "解码 MessagePack 资源",
     "localization": "生成本地化分语言文件与 ja / zh-CN 对照表",
@@ -190,6 +198,8 @@ def build_plan(config: AppConfig) -> list[str]:
     plan: list[str] = []
     if config.extract_packages:
         plan.append("packages")
+    if config.handoff_dir.strip():
+        plan.append("handoff")
     if config.collect_exe_resources:
         plan.append("exe")
     if config.decode_msgpack:
@@ -247,6 +257,14 @@ def run_pipeline(
     files, output_dir, _ = _resolve_game(config)
     plan = build_plan(config)
     reporter = _ProgressReporter(plan, progress)
+    handoff_dir: Path | None = None
+    if config.handoff_dir.strip():
+        if not config.extract_packages:
+            raise ConfigError("启用 handoff 导出时需要同时启用解包（extract_packages）")
+        handoff_dir = resolve_handoff_dir(
+            config.handoff_dir, output_dir=output_dir, game_dir=files.game_dir
+        )
+        validate_handoff_destination(handoff_dir)
 
     if dry_run:
         if reporter.callback is not None:
@@ -263,6 +281,7 @@ def run_pipeline(
             "version": __version__,
             "game": files.to_dict(),
             "output_dir": str(output_dir),
+            "handoff_dir": str(handoff_dir) if handoff_dir else None,
             "steps": plan,
             "config": config.to_dict(),
         }
@@ -320,6 +339,7 @@ def run_pipeline(
         "failed": 0,
         "ffmpeg": None,
     }
+    handoff_summary: dict[str, Any] = {"enabled": False}
 
     if "packages" in plan:
         scope_detail = f"共 {len(files.packages)} 个资源包"
@@ -389,6 +409,36 @@ def run_pipeline(
             "packages",
             f"资源包处理完成，共写入 {total_written} / 选中 {total_selected} 个资源",
         )
+
+    if "handoff" in plan and handoff_dir is not None:
+        reporter.stage_start("handoff", str(handoff_dir))
+        _check_cancel(cancel_event)
+        handoff_summary = export_handoff(
+            handoff_dir,
+            resources_dir=resources_dir,
+            layout=config.layout,
+            game=files,
+            include_patterns=config.include_patterns,
+        )
+        if handoff_summary["conflicts"]:
+            issues.append(
+                f"handoff 有 {handoff_summary['conflicts']} 个同名异内容冲突，"
+                f"已写入 {CONFLICTS_DIR} 子目录"
+            )
+        for note in handoff_summary["notes"]:
+            if note not in warnings:
+                warnings.append(f"handoff: {note}")
+        detail = (
+            f"handoff 已导出 {handoff_summary['unique_files']} 个唯一文件"
+            f" → {handoff_dir}"
+        )
+        if handoff_summary["duplicate_identical"]:
+            detail += f"；跳过 {handoff_summary['duplicate_identical']} 个相同重复项"
+        if handoff_summary["thunpack_ready"]:
+            detail += f"；含 {handoff_summary['executable']}，thunpack 可直接读取"
+        else:
+            detail += "；未附带 th06c.exe，需 thunpack 目录模式"
+        reporter.stage_done("handoff", detail)
 
     if "exe" in plan:
         if files.exe_path is None:
@@ -860,6 +910,7 @@ def run_pipeline(
         "config": config.to_dict(),
         "steps": {
             "packages": package_summaries,
+            "handoff": handoff_summary,
             "exe": exe_summary,
             "msgpack": {k: v for k, v in msgpack_summary.items() if k != "results"},
             "localization": {
@@ -882,6 +933,11 @@ def run_pipeline(
             "textures": str(reports_dir / "textures.json"),
             "ecl": str(reports_dir / "ecl.json"),
             "audio": str(reports_dir / "audio.json"),
+            "handoff": (
+                str(handoff_summary["manifest"])
+                if handoff_summary.get("enabled")
+                else None
+            ),
             "exe": str(exe_manifest_path) if exe_manifest_path else None,
         },
     }

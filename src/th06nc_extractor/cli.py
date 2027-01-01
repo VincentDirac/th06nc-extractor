@@ -72,6 +72,7 @@ def _format_summary(summary: dict[str, Any]) -> str:
     ecl = steps.get("ecl", {})
     audio = steps.get("audio", {})
     textures = steps.get("textures", {})
+    handoff = steps.get("handoff", {})
     audit = steps.get("audit", {})
     lines = [
         f"处理完成（{status_text}），用时 {summary.get('duration_seconds', 0)} 秒",
@@ -108,6 +109,12 @@ def _format_summary(summary: dict[str, Any]) -> str:
         f"完整性校验：{'通过' if audit.get('status') == 'ok' else '发现问题'}",
         f"报告：{summary.get('reports', {}).get('run', '')}",
     ]
+    if handoff.get("enabled"):
+        lines.insert(
+            -2,
+            f"handoff：{handoff.get('unique_files', 0)} 个文件 → "
+            f"{handoff.get('directory', '')}",
+        )
     for issue in summary.get("issues", []):
         lines.append(f"  ! {issue}")
     for warning in summary.get("warnings", []):
@@ -120,6 +127,7 @@ def _apply_run_overrides(config: AppConfig, args: argparse.Namespace) -> AppConf
     string_fields = {
         "game_dir": "game_dir",
         "output_dir": "output_dir",
+        "handoff_dir": "handoff_dir",
         "executable": "executable",
         "data_dir": "data_dir",
         "layout": "layout",
@@ -185,6 +193,7 @@ def _build_parser() -> argparse.ArgumentParser:
     _add_config_option(run)
     run.add_argument("--game", "--game-dir", dest="game_dir", metavar="DIR", help="游戏目录（也可填 th06nc.exe 或 data 目录）")
     run.add_argument("--output", "--output-dir", dest="output_dir", metavar="DIR", help="输出目录；留空=游戏目录旁的 <目录名>-extracted")
+    run.add_argument("--handoff-dir", dest="handoff_dir", metavar="DIR", help="可选：另导出平铺原始目录供 thunpack 直接读取（原典会自动附带 th06c.exe）")
     run.add_argument("--executable", metavar="NAME", help="可执行文件名，默认 th06nc.exe")
     run.add_argument("--data-dir", metavar="NAME", help="DAT 所在子目录，默认 data")
     run.add_argument("--packages", metavar="A,B", help="只处理指定资源包，逗号分隔；留空=全部")

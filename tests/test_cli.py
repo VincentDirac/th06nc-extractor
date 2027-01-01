@@ -163,6 +163,37 @@ def test_cli_run_with_include(synthetic_game, tmp_path, capsys):
     assert (output / "decoded" / "ecl" / "th06CM" / "ecl" / "ecl01.ecl.asm").is_file()
 
 
+def test_cli_run_handoff_dir(synthetic_game, tmp_path, capsys):
+    output = tmp_path / "out-handoff-cli"
+    handoff = tmp_path / "handoff-cli"
+    code = main(
+        [
+            "run",
+            "--config",
+            str(tmp_path / "handoff-cli.toml"),
+            "--game",
+            str(synthetic_game.game_dir),
+            "--output",
+            str(output),
+            "--handoff-dir",
+            str(handoff),
+            "--include",
+            "*.ecl",
+            "--no-use-thecl",
+            "--json",
+        ]
+    )
+    payload = json.loads(capsys.readouterr().out)
+    assert code == 0, payload.get("issues")
+    assert payload["config"]["handoff_dir"] == str(handoff)
+    assert payload["steps"]["handoff"]["enabled"] is True
+    assert payload["steps"]["handoff"]["unique_files"] == 1
+    assert payload["steps"]["handoff"]["thunpack_ready"] is False
+    assert (handoff / "handoff.json").is_file()
+    assert (handoff / "ecl" / "ecl01.ecl").is_file()
+    assert not (handoff / "th06nc.exe").exists()
+
+
 def test_cli_run_dry_run(synthetic_game, tmp_path, capsys):
     output = tmp_path / "dry-cli"
     capsys.readouterr()
