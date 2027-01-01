@@ -192,29 +192,29 @@ def export_handoff(
     executable_name: str | None = None
     executable_copied = False
     notes: list[str] = []
-    if game.edition == EDITION_CLASSIC:
-        if game.exe_path is not None and game.exe_path.is_file():
-            executable_name = game.exe_path.name
-            target = handoff_dir / executable_name
-            if target.exists():
-                notes.append(f"{executable_name} 与原始资源重名，未自动附带")
-            else:
-                _place_file(game.exe_path, target)
-                executable_copied = True
+    if game.exe_path is not None and game.exe_path.is_file():
+        executable_name = game.exe_path.name
+        target = handoff_dir / executable_name
+        if target.exists():
+            notes.append(f"{executable_name} 与原始资源重名，未自动附带")
         else:
-            notes.append("未找到 th06c.exe，thunpack v0.4.x 无法自动识别该 handoff 目录")
+            _place_file(game.exe_path, target)
+            executable_copied = True
     else:
+        expected = "th06c.exe" if game.edition == EDITION_CLASSIC else "th06nc.exe"
         notes.append(
-            "仅原典会自动附带 th06c.exe 供 thunpack v0.4.x 识别；"
-            "新典的扩展 ECL / 私有资源尚未适配 thunpack，此目录仅作原始文件交接"
+            f"未找到 {expected}，thunpack 无法自动识别该 handoff 目录"
+        )
+    if game.edition != EDITION_CLASSIC:
+        notes.append(
+            "新典 handoff 需要 thunpack 0.4.1+（识别 th06nc.exe）；"
+            "已实测 ANM / MSG / ECL / 对话可正常解包"
         )
     if patterns:
         notes.append("handoff 仅包含本次筛选出的资源，不是完整归档目录")
-    if game.edition == EDITION_CLASSIC and unique_files == 0:
+    if unique_files == 0:
         notes.append("没有可导出的资源")
-    thunpack_ready = (
-        game.edition == EDITION_CLASSIC and executable_copied and unique_files > 0
-    )
+    thunpack_ready = executable_copied and unique_files > 0
 
     manifest: dict[str, Any] = {
         "format": HANDOFF_FORMAT,

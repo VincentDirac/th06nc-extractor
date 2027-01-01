@@ -188,10 +188,10 @@ def test_cli_run_handoff_dir(synthetic_game, tmp_path, capsys):
     assert payload["config"]["handoff_dir"] == str(handoff)
     assert payload["steps"]["handoff"]["enabled"] is True
     assert payload["steps"]["handoff"]["unique_files"] == 1
-    assert payload["steps"]["handoff"]["thunpack_ready"] is False
+    assert payload["steps"]["handoff"]["thunpack_ready"] is True
     assert (handoff / "handoff.json").is_file()
     assert (handoff / "ecl" / "ecl01.ecl").is_file()
-    assert not (handoff / "th06nc.exe").exists()
+    assert (handoff / "th06nc.exe").is_file()
 
 
 def test_cli_run_dry_run(synthetic_game, tmp_path, capsys):

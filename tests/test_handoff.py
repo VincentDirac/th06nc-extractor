@@ -119,7 +119,7 @@ def test_handoff_different_duplicate_bytes_go_to_conflicts(tmp_path):
     assert marker["conflicts"][0]["first_package"] == "th06CM"
 
 
-def test_handoff_filtered_new_classic_is_not_thunpack_ready(synthetic_game, tmp_path):
+def test_handoff_filtered_new_classic_includes_executable(synthetic_game, tmp_path):
     output = tmp_path / "out-new"
     handoff = tmp_path / "handoff-new"
     config = _config(
@@ -134,15 +134,19 @@ def test_handoff_filtered_new_classic_is_not_thunpack_ready(synthetic_game, tmp_
     handoff_summary = summary["steps"]["handoff"]
     assert handoff_summary["unique_files"] == 1
     assert handoff_summary["filtered"] is True
-    assert handoff_summary["executable"] is None
-    assert handoff_summary["thunpack_ready"] is False
+    assert handoff_summary["executable"] == "th06nc.exe"
+    assert handoff_summary["executable_copied"] is True
+    assert handoff_summary["thunpack_ready"] is True
     assert any("仅包含本次筛选出的资源" in item for item in handoff_summary["notes"])
+    assert any(
+        "thunpack 0.4.1+" in item for item in handoff_summary["notes"]
+    )
     assert any(
         item.startswith("handoff:") and "仅包含" in item
         for item in summary["warnings"]
     )
     assert (handoff / "ecl" / "ecl01.ecl").is_file()
-    assert not (handoff / "th06nc.exe").exists()
+    assert (handoff / "th06nc.exe").is_file()
 
 
 def test_handoff_directory_validation_and_rerun(tmp_path, synthetic_game):
