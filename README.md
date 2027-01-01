@@ -9,6 +9,7 @@
 - **命令行**：`th06nc-extractor`（以及直接启动界面的 `th06nc-extractor-gui`）。命令和生成的可执行文件刻意不叫 `th06nc`，避免与游戏本体 `th06nc.exe` 重名。
 - **TOML 配置**：记住常用选项，也支持每个配置项单独覆盖。
 - **内置 ECL 解析器**：针对 TH06NC 的反汇编（`.asm`）与结构化 JSON，已识别 NC 新增的 opcode 200 / 201 与 timeline 14，不再报未知警告；同时随包附带可用的 `thecl.exe` 生成参考输出。
+- **版本对比**：`diff` 命令在内存中比较两个游戏版本的资源包与外部文件，不解包、不占磁盘，并可只把新增 / 变化的文件提取出来。
 - **BGM 解密**：把 `data/bgm`、`data/bgm2` 下无法直接播放的私有 `.opus` 转成标准 Ogg Opus（`.ogg`）。
 - **贴图原生转换**：BC1–BC7 与未压缩 BGRA/RGBA 等 DDS 全部由原生解码完成，两个已知游戏版本都不需要 FFmpeg。
 - **独立可执行文件**：PyInstaller 打包的 `th06nc-extractor.exe` 与 `th06nc-extractor-gui.exe`，目标机器无需 Python。
@@ -108,6 +109,48 @@ uv run th06nc-extractor run --game "D:\Games\TH06NC" --include "*.ecl" --dry-run
 筛选规则按顺序求值：不带 `!` 的规则表示包含，带 `!` 的规则表示排除；显式排除优先于之前的包含，后面的包含又能重新选中。没有任何正向规则时默认全选（所以 `!*.dds` 就是“除贴图外全部”）。规则不区分大小写，支持 `data/` 前缀；不含 `/` 的规则匹配文件名，含 `/` 的规则匹配包内相对路径。未选中的资源仍会以 `selected: false` 保留在 `manifests/<包名>.json` 中，方便 EXE 清单审计；完整性校验只要求选中的资源存在。
 
 `--include` 也会过滤 `bgm` / `bgm2` 下的 `.opus` 文件，所以只写 `--include "*.ecl"` 时不会顺带解密 BGM；不写 `--include` 时默认处理全部 BGM。
+
+## 版本对比（不落盘）
+
+不想为了比较 1.0.6 和 1.0.8 把两版都完整解包时，用 `diff` 子命令。它在内存里读取 PKGL 索引、按需解密 / 解压资源并计算哈希，只有显式指定 `--extract-changed` 才写文件：
+
+```powershell
+# 默认：逐资源比较内容（SHA-256），只读、不解包到磁盘
+uv run th06nc-extractor diff --old "D:\Code\th06nc" --new "D:\Program Files (x86)\Steam\steamapps\common\th06nc"
+
+# 最快：只比较名称和解压后大小，不做任何解压，5 秒左右
+uv run th06nc-extractor diff --old ... --new ... --metadata-only
+
+# 只把某几张变化的贴图拆出来看：自动转成 PNG（原生解码）
+uv run th06nc-extractor diff --old ... --new ... --include "frame_tutorial*.dds" --png --extract-changed changed-108
+
+# 只看翻译内容差异（localization.msgpack 会额外做逐 key / 逐语言对比）
+uv run th06nc-extractor diff --old ... --new ... --include "localization.msgpack" --extract-changed loc-108
+
+# 保存完整 JSON 报告，并且只把新版本中新增 / 变化的文件提取出来
+uv run th06nc-extractor diff --old ... --new ... --report diff.json --json --extract-changed changed-108
+
+# 只看某个包或某类资源
+uv run th06nc-extractor diff --old ... --new ... --packages th06ST,th06TL --include "*.ecl,*.dds"
+```
+
+`diff` 会比较：
+
+- 两边所有 `data/*.dat`（按包名 + 资源名对应）：新增、移除、变化、相同；内容模式对同名资源解码后比较 SHA-256（大小不同直接判为变化，大小相同但内容不同也能识别），元数据模式只比大小并标记为 `same_size`；
+- 如果资源是 MessagePack 本地化表（如 `localization.msgpack`），内容模式还会解析成 `{key: {语言: 文本}}` 并输出结构化差异：新增 / 移除 / 修改了哪些 key、每条修改涉及哪些语言、修改前后的文本（完整 old/new 在报告里）；`--extract-changed` 时另写 `DIR/translation-diff.json`；
+- `data/` 下的外部文件（`bgm/`、`bgm2/` 等，排除 `.dat`）：新增、移除、变化、相同；
+- 游戏可执行文件的大小与哈希。
+
+`--extract-changed DIR` 只写出**新版本**中 `added` / `changed` 的资源：资源包内容写到 `DIR/<包名>/<包内路径>`，外部文件写到 `DIR/loose/<相对 data 的路径>`，未变化和只存在于旧版本的文件不会写出。`--png` 会让提取出的 DDS 旁边再生成一张同名 PNG，方便直接打开查看（仍是原生解码，不需要 FFmpeg）；如果只对贴图感兴趣，配合 `--include "*.dds"` 或 `--include "frame_tutorial*.dds"`、`--include "*.dds,!*_4k.dds"` 可以只拆出变化的那部分。`--include` 支持与 `run` 相同的 glob / `!` 排除规则。
+
+实测 1.0.6 → 1.0.8（本机两个版本，内容模式约 36 秒，全程不落盘）：
+
+- 资源包：新增 1（`th06sim_v10F.dat`），变化 5，未变 2（`th06ED`、`th06MD`）；
+- 资源：新增 68，变化 246，相同 1537，移除 0，错误 0；
+- 翻译（`th06IN/localization.msgpack`）：新增条目 157，移除 0，修改 17 条（23 个语言单元格），例如 `MD_00_DESC` 的 zh-CN / zh-TW 把“NewClassic”改成了“新典”；`--include "localization.msgpack"` 约 6 秒完成；
+- 变化 / 新增的贴图示例：`frame_tutorial*.dds`（CM）、`replay00_ko.dds`（TL）、`intext_4k_zh-CN.dds`（IN）等；
+- 外部文件：36 个 BGM 全部相同；可执行文件大小 5,857,792 → 7,303,472 字节，内容变化；
+- `--metadata-only` 约 5 秒，给出 68 新增 / 57 大小变化 / 1726 大小相同（其中 246 个同大小资源只有在内容模式下才能识别为变化）。
 
 ## 输出目录
 
@@ -279,13 +322,14 @@ uv run --group build python scripts/build_exe.py --clean
 uv run pytest
 ```
 
-测试使用临时目录里的合成游戏数据，覆盖配置读写与校验、路径发现、PKGL 解包与筛选、MessagePack / 本地化、BC1 与未压缩 BGRA 贴图转换、BGM 解密、ECL 解析（含 NC 扩展 opcode 200/201/14）、随包 thecl 集成、端到端管线、按需提取、审计（含已知旧路径 `data/etama.anm`）、清理安全、CLI 和 GUI 对话框。
+测试使用临时目录里的合成游戏数据，覆盖配置读写与校验、路径发现、PKGL 解包与筛选、MessagePack / 本地化、BC1 与未压缩 BGRA 贴图转换、BGM 解密、ECL 解析（含 NC 扩展 opcode 200/201/14）、随包 thecl 集成、版本对比（内容哈希 / 元数据 / 翻译结构化差异 / 贴图局部提取并转 PNG）、端到端管线、按需提取、审计（含已知旧路径 `data/etama.anm`）、清理安全、CLI 和 GUI 对话框。
 
 另外已在两个真实版本上抽查验证：
 
 - **1.0.6**（`D:\Code\th06nc`）与 **1.0.8**（Steam 版）：`check`、EXE 清单、7 / 9 个 ECL 的解析（0 条未知警告）与参考输出、MessagePack 与本地化对照表、36 个 BGM 全部解密且 ffprobe 校验通过、全部 1225 / 1265 张贴图原生解码无失败；
 - 1.0.8 多出的 `th06sim_v10F.dat`、`ecltutorial.ecl` 与新增资源能正常处理；
 - EXE 中只有 `data/etama.anm` 是两版都有的旧版残留路径，审计会把它记入 `legacy_unresolved` 而不判为错误；
+- `diff` 对比 1.0.6 → 1.0.8 的结果与上文一致，未生成任何解包目录。
 
 ## 项目结构
 
@@ -302,6 +346,7 @@ src/th06nc_extractor/
 ├── msgpack_codec.py       # MessagePack -> JSON
 ├── localization.py        # 分语言文件与 ja / zh-CN 对照表
 ├── audio.py               # TH06NC BGM .opus -> Ogg Opus
+├── diff.py                # 版本对比（内存解压 + SHA-256，局部提取）
 ├── ecl.py                 # TH06NC ECL 解析、反汇编、thecl 调用
 ├── textures.py            # DDS 原生解码（BC + 未压缩）与 FFmpeg 兜底
 ├── audit.py               # 完整性审计

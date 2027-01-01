@@ -18,6 +18,7 @@ from .config import (
     update_config_values,
 )
 from .discovery import discover_game
+from .diff import compare_games, format_diff_summary
 from .ecl import resolve_thecl
 from .errors import Th06Error
 from .pipeline import ProgressEvent, run_pipeline
@@ -230,6 +231,21 @@ def _build_parser() -> argparse.ArgumentParser:
     check.add_argument("--json", action="store_true")
     check.set_defaults(handler=_handle_check)
 
+    diff = subparsers.add_parser(
+        "diff",
+        help="不落盘比较两个游戏版本的资源差异（内存中解压与哈希）",
+    )
+    diff.add_argument("--old", required=True, type=Path, metavar="DIR", help="旧版本游戏目录")
+    diff.add_argument("--new", required=True, type=Path, metavar="DIR", help="新版本游戏目录")
+    diff.add_argument("--include", dest="include_patterns", metavar="GLOB[,GLOB]", help="只比较匹配的资源 / 外部文件名")
+    diff.add_argument("--packages", metavar="A,B", help="只比较指定资源包，逗号分隔")
+    diff.add_argument("--metadata-only", action="store_true", help="只比较名称与大小，不解压内容（最快）")
+    diff.add_argument("--extract-changed", dest="extract_changed", type=Path, metavar="DIR", help="只把新版本中新增 / 变化的文件提取到该目录")
+    diff.add_argument("--png", dest="convert_png", action="store_true", help="提取 DDS 时额外生成 PNG（便于直接查看）")
+    diff.add_argument("--report", type=Path, metavar="FILE", help="将完整 JSON 报告写入文件")
+    diff.add_argument("--json", action="store_true", help="以 JSON 输出结果")
+    diff.set_defaults(handler=_handle_diff)
+
     return parser
 
 
@@ -342,6 +358,47 @@ def _handle_check(args: argparse.Namespace) -> int:
             print(f"提示：{warning}")
         print("结论：可以开始处理" if result["ready"] else "结论：尚不能运行完整流程，请按提示修正")
     return 0 if result["ready"] else 1
+
+
+def _handle_diff(args: argparse.Namespace) -> int:
+    packages = [
+        item.strip()
+        for item in (args.packages or "").replace(";", ",").split(",")
+        if item.strip()
+    ]
+    include_patterns = [
+        item.strip()
+        for item in (args.include_patterns or "").split(",")
+        if item.strip()
+    ]
+    progress: Callable[[str], None] | None = None
+    if not args.json:
+        progress = lambda message: print(message, file=sys.stderr, flush=True)  # noqa: E731
+    report = compare_games(
+        args.old,
+        args.new,
+        include_patterns=include_patterns,
+        packages=packages,
+        metadata_only=args.metadata_only,
+        extract_dir=args.extract_changed,
+        convert_png=args.convert_png,
+        progress=progress,
+    )
+    if args.report is not None:
+        report_path = args.report.expanduser()
+        report_path.parent.mkdir(parents=True, exist_ok=True)
+        report_path.write_text(
+            json.dumps(report, ensure_ascii=False, indent=2) + "\n",
+            encoding="utf-8",
+            newline="\n",
+        )
+        if not args.json:
+            print(f"报告已写入：{report_path}", flush=True)
+    if args.json:
+        _print_json(report)
+    else:
+        print(format_diff_summary(report))
+    return 0
 
 
 def main(argv: list[str] | None = None) -> int:
