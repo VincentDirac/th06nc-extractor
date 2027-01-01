@@ -1715,7 +1715,102 @@ class ExtractorApp:
             darkcolor=[("focus", ACCENT)],
             fieldbackground=[("disabled", "#f8fafc")],
         )
-        style.configure("TCombobox", padding=5)
+        style.configure(
+            "TCombobox",
+            fieldbackground="#ffffff",
+            background="#ffffff",
+            foreground=TEXT,
+            arrowcolor=MUTED,
+            bordercolor="#cbd5e1",
+            lightcolor="#cbd5e1",
+            darkcolor="#cbd5e1",
+            padding=(9, 5),
+            relief="flat",
+        )
+        style.map(
+            "TCombobox",
+            fieldbackground=[("readonly", "#ffffff"), ("disabled", "#f8fafc")],
+            selectbackground=[("readonly", "#ffffff")],
+            selectforeground=[("readonly", TEXT)],
+            bordercolor=[("focus", ACCENT)],
+            arrowcolor=[("active", ACCENT)],
+            background=[("active", "#f1f5f9")],
+        )
+        # Slim flat scrollbars: drop the clam arrow buttons and use a light thumb.
+        for orient, sticky in (("Vertical", "ns"), ("Horizontal", "we")):
+            trough = f"{orient}.Scrollbar.trough"
+            thumb = f"{orient}.Scrollbar.thumb"
+            style.layout(
+                f"{orient}.TScrollbar",
+                [
+                    (
+                        trough,
+                        {
+                            "sticky": sticky,
+                            "children": [(thumb, {"sticky": "nswe"})],
+                        },
+                    )
+                ],
+            )
+            style.configure(
+                f"{orient}.TScrollbar",
+                gripcount=0,
+                gripsize=0,
+                relief="flat",
+                borderwidth=0,
+                background="#94a3b8",
+                troughcolor="#f8fafc",
+                bordercolor="#f8fafc",
+                lightcolor="#94a3b8",
+                darkcolor="#94a3b8",
+                arrowsize="10p",
+                width="9p",
+            )
+            style.map(
+                f"{orient}.TScrollbar",
+                background=[("active", "#64748b"), ("pressed", "#475569")],
+            )
+        # Flat treeview and softer headings.
+        style.layout("Treeview", [("Treeview.treearea", {"sticky": "nswe"})])
+        style.configure(
+            "Treeview",
+            background=CARD,
+            fieldbackground=CARD,
+            foreground=TEXT,
+            rowheight=28,
+            borderwidth=0,
+            relief="flat",
+            font=(family, 9),
+        )
+        style.map(
+            "Treeview",
+            background=[("selected", "#dbeafe")],
+            foreground=[("selected", TEXT)],
+        )
+        style.configure(
+            "Treeview.Heading",
+            background="#f8fafc",
+            foreground="#475569",
+            relief="flat",
+            borderwidth=0,
+            padding=(8, 7),
+            font=(family, 9, "bold"),
+        )
+        style.map("Treeview.Heading", background=[("active", "#f1f5f9")])
+        style.configure(
+            "Tool.TButton",
+            background=CARD,
+            foreground="#475569",
+            font=(family, 9),
+            padding=(8, 4),
+            borderwidth=0,
+            relief="flat",
+        )
+        style.map(
+            "Tool.TButton",
+            background=[("active", "#eff6ff"), ("disabled", CARD)],
+            foreground=[("active", ACCENT), ("disabled", "#cbd5e1")],
+        )
 
     # --------------------------------------------------------------------- UI
     def _build_ui(self) -> None:
