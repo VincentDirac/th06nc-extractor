@@ -17,6 +17,15 @@ def _tree_values(tree, iid: str):
     return values
 
 
+def _walk_tree(tree, parent: str = "") -> list[str]:
+    """Return every iid in a Treeview, depth first."""
+    found: list[str] = []
+    for iid in tree.get_children(parent):
+        found.append(iid)
+        found.extend(_walk_tree(tree, iid))
+    return found
+
+
 @pytest.fixture
 def tk_root():
     try:
@@ -297,6 +306,10 @@ def test_directory_diff_dialog_line_diff_and_image_preview(tk_root, tmp_path):
     Image.new("RGB", (8, 8), (0, 255, 0)).save(right / "pic" / "x.png")
     (left / "same.txt").write_text("same\n", encoding="utf-8")
     (right / "same.txt").write_text("same\n", encoding="utf-8")
+    (left / "docs").mkdir()
+    (right / "docs").mkdir()
+    (left / "docs" / "readme.txt").write_text("same docs\n", encoding="utf-8")
+    (right / "docs" / "readme.txt").write_text("same docs\n", encoding="utf-8")
     (left / "bin.dat").write_bytes(b"\x00\x01\x02")
     (right / "bin.dat").write_bytes(b"\x00\x09\x02")
 
@@ -315,21 +328,31 @@ def test_directory_diff_dialog_line_diff_and_image_preview(tk_root, tmp_path):
         tk_root.update_idletasks()
         assert dialog.empty_card.grid_info() == {}
         assert dialog.result_card.grid_info() != {}
-        values = [
-            _tree_values(dialog.tree, iid) for iid in dialog.tree.get_children()
+        # Result list is a real folder tree: directories first, then root files.
+        top_iids = dialog.tree.get_children()
+        assert [dialog.tree.item(iid, "text") for iid in top_iids] == [
+            "loc",
+            "pic",
+            "bin.dat",
         ]
-        assert [value[1] for value in values] == [
+        assert dialog.tree.item("d:loc", "image")
+        assert _tree_values(dialog.tree, "d:loc")[0] == "变化"
+        assert _tree_values(dialog.tree, "d:pic")[0] == "变化"
+        assert "d:docs" not in _walk_tree(dialog.tree)
+
+        all_iids = _walk_tree(dialog.tree)
+        file_iids = {
+            str(dialog._rows_by_iid[iid]["path"]): iid
+            for iid in all_iids
+            if iid in dialog._rows_by_iid
+        }
+        assert set(file_iids) == {
             "bin.dat",
             "loc/localization_ja_zh-CN.csv",
             "pic/x.png",
-        ]
-        assert values[0][0] == "变化"
-
-        csv_iid = next(
-            iid
-            for iid in dialog.tree.get_children()
-            if _tree_values(dialog.tree, iid)[1].endswith(".csv")
-        )
+        }
+        assert _tree_values(dialog.tree, file_iids["bin.dat"])[0] == "变化"
+        csv_iid = file_iids["loc/localization_ja_zh-CN.csv"]
         dialog._show_iid(csv_iid)
         text_diff = dialog.detail._text_diff
         assert text_diff is not None
@@ -337,25 +360,53 @@ def test_directory_diff_dialog_line_diff_and_image_preview(tk_root, tmp_path):
         assert "新翻译" in text_diff.right_content.get("1.0", "end")
         assert "新增" in text_diff.right_content.get("1.0", "end")
         assert text_diff.change_starts
+        # Only the changed character inside the replaced line is strongly marked.
+        old_ranges = text_diff.left_content.tag_ranges("del-inline")
+        assert len(old_ranges) == 2
+        assert text_diff.left_content.get(str(old_ranges[0]), str(old_ranges[1])) == "旧"
+        new_ranges = text_diff.right_content.tag_ranges("add-inline")
+        assert len(new_ranges) == 2
+        assert text_diff.right_content.get(str(new_ranges[0]), str(new_ranges[1])) == "新"
         assert dialog.detail.next_button.instate(["!disabled"])
         before = text_diff._change_index
         dialog.detail._next()
         assert text_diff._change_index == (before + 1) % len(text_diff.change_starts)
 
-        image_iid = next(
-            iid
-            for iid in dialog.tree.get_children()
-            if _tree_values(dialog.tree, iid)[1].endswith(".png")
-        )
+        # Selecting a folder shows a summary instead of keeping a stale diff.
+        dialog.tree.selection_set("d:loc")
+        dialog._on_select()
+        assert dialog.detail._text_diff is None
+        assert dialog.detail.title_var.get() == "loc/"
+        message_text = dialog.detail._message_text
+        assert "当前列表中可见文件 1 个" in message_text.get("1.0", "end")
+        assert "localization_ja_zh-CN.csv" not in dialog.detail.title_var.get()
+        assert dialog.detail.popout_button.instate(["disabled"])
+
+        image_iid = file_iids["pic/x.png"]
         dialog._show_iid(image_iid)
         tk_root.update_idletasks()
         assert dialog.detail._text_diff is None
         assert len(dialog.detail._images) == 2
         assert dialog.detail.meta_var.get().startswith("变化")
 
+        # Folders can be collapsed/expanded individually or all at once.
+        assert bool(dialog.tree.item("d:loc", "open"))
+        dialog._toggle_folder("d:loc")
+        assert not bool(dialog.tree.item("d:loc", "open"))
+        dialog._toggle_folder("d:loc")
+        assert bool(dialog.tree.item("d:loc", "open"))
+        dialog._collapse_all()
+        assert not any(bool(dialog.tree.item(iid, "open")) for iid in dialog._folder_iids)
+        dialog._expand_all()
+        assert all(bool(dialog.tree.item(iid, "open")) for iid in dialog._folder_iids)
+
         dialog.show_same_var.set(True)
         dialog._on_toggle_same()
-        assert len(dialog.tree.get_children()) == 4
+        assert len(dialog._rows_by_iid) == 5
+        # Same-only folders stay collapsed by default when same files are shown.
+        assert "d:docs" in _walk_tree(dialog.tree)
+        assert not bool(dialog.tree.item("d:docs", "open"))
+        assert bool(dialog.tree.item("d:loc", "open"))
 
         report_path = tmp_path / "dir-diff.json"
         dialog._write_report(report_path)

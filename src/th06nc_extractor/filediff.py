@@ -206,6 +206,75 @@ class DiffRow:
 # repetitive files cannot trigger its quadratic worst case.
 AUTOJUNK_LINE_THRESHOLD = 2000
 
+# For a single replaced line, only run character-level SequenceMatcher when the
+# already-trimmed middle is this short; longer lines fall back to highlighting
+# the whole changed middle so huge minified lines cannot stall the UI.
+INLINE_DIFF_CHAR_LIMIT = 2000
+
+
+def _merge_spans(spans: list[tuple[int, int]]) -> list[tuple[int, int]]:
+    merged: list[tuple[int, int]] = []
+    for start, end in spans:
+        if end <= start:
+            continue
+        if merged and start <= merged[-1][1]:
+            merged[-1] = (merged[-1][0], max(merged[-1][1], end))
+        else:
+            merged.append((start, end))
+    return merged
+
+
+def inline_diff_spans(
+    old_text: str, new_text: str
+) -> tuple[list[tuple[int, int]], list[tuple[int, int]]]:
+    """Return changed character ranges for a replaced line on each side.
+
+    Common prefix and suffix are trimmed first, then only the residual middle
+    is fed to ``SequenceMatcher``.  This matches Notepad-- style highlighting:
+    for ``"但不是良药"`` → ``"不过是不是良药"`` it highlights ``"但"`` on the
+    left and ``"不过"`` on the right instead of marking the whole line.  When
+    several edits are present in one line the matcher still splits them into
+    separate character runs.
+    """
+    if old_text == new_text:
+        return [], []
+    old_len = len(old_text)
+    new_len = len(new_text)
+    limit = min(old_len, new_len)
+    prefix = 0
+    while prefix < limit and old_text[prefix] == new_text[prefix]:
+        prefix += 1
+    max_suffix = limit - prefix
+    suffix = 0
+    while (
+        suffix < max_suffix
+        and old_text[old_len - 1 - suffix] == new_text[new_len - 1 - suffix]
+    ):
+        suffix += 1
+
+    old_end = old_len - suffix
+    new_end = new_len - suffix
+    old_mid = old_text[prefix:old_end]
+    new_mid = new_text[prefix:new_end]
+    if not old_mid:
+        return ([], [(prefix, new_end)]) if new_mid else ([], [])
+    if not new_mid:
+        return [(prefix, old_end)], []
+    if len(old_mid) + len(new_mid) > INLINE_DIFF_CHAR_LIMIT:
+        return [(prefix, old_end)], [(prefix, new_end)]
+
+    matcher = difflib.SequenceMatcher(None, old_mid, new_mid, autojunk=False)
+    old_spans: list[tuple[int, int]] = []
+    new_spans: list[tuple[int, int]] = []
+    for tag, old_start, old_stop, new_start, new_stop in matcher.get_opcodes():
+        if tag == "equal":
+            continue
+        if old_stop > old_start:
+            old_spans.append((prefix + old_start, prefix + old_stop))
+        if new_stop > new_start:
+            new_spans.append((prefix + new_start, prefix + new_stop))
+    return _merge_spans(old_spans), _merge_spans(new_spans)
+
 
 def _normalized_lines(text: str) -> list[str]:
     normalized = text.replace("\r\n", "\n").replace("\r", "\n")

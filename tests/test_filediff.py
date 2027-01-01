@@ -18,6 +18,7 @@ from th06nc_extractor.filediff import (
     diff_stats,
     first_difference_offset,
     format_byte_size,
+    inline_diff_spans,
     localization_map,
     text_diff_rows,
 )
@@ -188,6 +189,30 @@ def test_first_difference_and_size_formatting():
     assert format_byte_size(512) == "512 B"
     assert format_byte_size(2048) == "2.0 KiB"
     assert format_byte_size(2 * 1024 * 1024) == "2.00 MiB"
+
+
+def test_inline_diff_spans_highlight_only_changed_characters():
+    old = '"zh-CN": "但不是良药",'
+    new = '"zh-CN": "不过是不是良药",'
+    old_spans, new_spans = inline_diff_spans(old, new)
+    assert ["".join(old[a:b]) for a, b in old_spans] == ["但"]
+    # The extra 是 is genuinely inserted before the shared suffix 不是良药.
+    assert ["".join(new[a:b]) for a, b in new_spans] == ["不过是"]
+
+    assert inline_diff_spans("same", "same") == ([], [])
+    assert inline_diff_spans("abc", "abXYZc") == ([], [(2, 5)])
+    assert inline_diff_spans("abXYZc", "abc") == ([(2, 5)], [])
+
+    old_multi = "alpha = 1; beta = 2;"
+    new_multi = "alpha = 9; beta = 3;"
+    old_spans, new_spans = inline_diff_spans(old_multi, new_multi)
+    assert ["".join(old_multi[a:b]) for a, b in old_spans] == ["1", "2"]
+    assert ["".join(new_multi[a:b]) for a, b in new_spans] == ["9", "3"]
+
+    # Long residual middles skip the character matcher and mark the middle only.
+    long_old = "x" * 1500 + "a" * 1200
+    long_new = "x" * 1500 + "b" * 1200
+    assert inline_diff_spans(long_old, long_new) == ([(1500, 2700)], [(1500, 2700)])
 
 
 def test_text_diff_rows_trims_common_prefix_and_suffix():

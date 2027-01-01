@@ -28,6 +28,7 @@ from .filediff import (
     diff_stats,
     first_difference_offset,
     format_byte_size,
+    inline_diff_spans,
     text_diff_rows,
 )
 from .textures import decode_image_bytes
@@ -112,6 +113,62 @@ def _make_compare_icon(size: int = 64) -> Image.Image:
     for row in range(3):
         y = (28 + row * 6) * scale
         draw.line([32 * scale, y, 42 * scale, y], fill="#93c5fd", width=scale * 2)
+    return image.resize((size, size), Image.Resampling.LANCZOS)
+
+
+def _make_folder_icon(open_: bool, size: int = 16) -> Image.Image:
+    """Draw a compact folder icon for directory-tree rows."""
+    scale = 4
+    canvas = size * scale
+    image = Image.new("RGBA", (canvas, canvas), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(image)
+    s = scale
+    draw.rounded_rectangle(
+        [2 * s, 3 * s, 8 * s, 7 * s], radius=s, fill="#d97706"
+    )
+    draw.rounded_rectangle(
+        [2 * s, 5 * s, 14 * s, 14 * s], radius=int(1.5 * s), fill="#d97706"
+    )
+    if open_:
+        draw.rounded_rectangle(
+            [3 * s, 6 * s, 13 * s, 12 * s], radius=s, fill="#fde68a"
+        )
+        draw.polygon(
+            [(4.5 * s, 8 * s), (14.5 * s, 8 * s), (13 * s, 14 * s), (2.5 * s, 14 * s)],
+            fill="#fbbf24",
+        )
+        draw.line(
+            [(4.5 * s, 8 * s), (14.5 * s, 8 * s), (13 * s, 14 * s), (2.5 * s, 14 * s), (4.5 * s, 8 * s)],
+            fill="#d97706",
+            width=s,
+        )
+    else:
+        draw.rounded_rectangle(
+            [3 * s, 6 * s, 13 * s, 13 * s], radius=s, fill="#fbbf24"
+        )
+        draw.line([(3 * s, 8 * s), (13 * s, 8 * s)], fill="#f59e0b", width=s)
+    return image.resize((size, size), Image.Resampling.LANCZOS)
+
+
+def _make_file_icon(size: int = 16) -> Image.Image:
+    """Draw a small document icon for file rows."""
+    scale = 4
+    canvas = size * scale
+    image = Image.new("RGBA", (canvas, canvas), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(image)
+    s = scale
+    draw.polygon(
+        [(3 * s, 1.5 * s), (9.5 * s, 1.5 * s), (13 * s, 5 * s), (13 * s, 14.5 * s), (3 * s, 14.5 * s)],
+        fill="#ffffff",
+        outline="#94a3b8",
+    )
+    draw.polygon(
+        [(9.5 * s, 1.5 * s), (9.5 * s, 5 * s), (13 * s, 5 * s)],
+        fill="#e2e8f0",
+        outline="#94a3b8",
+    )
+    for y in (8 * s, 11 * s):
+        draw.line([(5 * s, y), (11 * s, y)], fill="#cbd5e1", width=s)
     return image.resize((size, size), Image.Resampling.LANCZOS)
 
 
@@ -272,9 +329,17 @@ class SideBySideTextDiff(tk.Frame):
             widget.bind("<Shift-MouseWheel>", self._on_shift_mousewheel)
 
         self.left_content.tag_configure("del", background="#fee2e2")
-        self.left_content.tag_configure("gap", background="#f1f5f9")
         self.right_content.tag_configure("add", background="#dcfce7")
+        self.left_content.tag_configure(
+            "del-inline", background="#fca5a5", foreground="#7f1d1d"
+        )
+        self.right_content.tag_configure(
+            "add-inline", background="#86efac", foreground="#14532d"
+        )
+        self.left_content.tag_configure("gap", background="#f1f5f9")
         self.right_content.tag_configure("gap", background="#f1f5f9")
+        self.left_content.tag_raise("del-inline")
+        self.right_content.tag_raise("add-inline")
         self.left_gutter.tag_configure("current", background="#fde68a")
         self.right_gutter.tag_configure("current", background="#fde68a")
 
@@ -447,6 +512,7 @@ class SideBySideTextDiff(tk.Frame):
             self.rows,
             lambda row: "add" if row.tag in {"insert", "replace"} else ("gap" if row.tag == "delete" else None),
         )
+        self._apply_inline_highlights()
 
         stats = diff_stats(self.rows)
         blocks = len(self.change_starts)
@@ -457,6 +523,21 @@ class SideBySideTextDiff(tk.Frame):
             )
         else:
             self.summary_text = f"{len(self.rows)} 行 · 内容一致"
+
+    def _apply_inline_highlights(self) -> None:
+        """Highlight the changed character runs inside replaced lines."""
+        for line_number, row in enumerate(self.rows, start=1):
+            if row.tag != "replace":
+                continue
+            old_spans, new_spans = inline_diff_spans(row.old_text, row.new_text)
+            for start, end in old_spans:
+                self.left_content.tag_add(
+                    "del-inline", f"{line_number}.{start}", f"{line_number}.{end}"
+                )
+            for start, end in new_spans:
+                self.right_content.tag_add(
+                    "add-inline", f"{line_number}.{start}", f"{line_number}.{end}"
+                )
 
     # --------------------------------------------------------------- scrolling
     def _yview(self, *args: object) -> None:
@@ -912,7 +993,7 @@ class DirectoryDiffDialog(tk.Toplevel):
         self.configure(bg=BG)
         screen_width = self.winfo_screenwidth()
         screen_height = self.winfo_screenheight()
-        width = min(1320, max(960, screen_width - 60))
+        width = min(1380, max(960, screen_width - 60))
         height = min(900, max(620, screen_height - 80))
         self.geometry(f"{width}x{height}")
         self.minsize(min(900, width), min(600, height))
@@ -925,10 +1006,17 @@ class DirectoryDiffDialog(tk.Toplevel):
         self._report: dict[str, Any] | None = None
         self._all_rows: list[dict[str, Any]] = []
         self._rows_by_iid: dict[str, dict[str, Any]] = {}
+        self._folder_paths: dict[str, str] = {}
+        self._folder_summaries: dict[str, dict[str, int]] = {}
+        self._folder_iids: list[str] = []
+        self._folder_open: dict[str, bool] = {}
         self._shown_iid: str | None = None
         self._select_after: str | None = None
         self._gc_paused = False
         self._current_row: dict[str, Any] | None = None
+        self._folder_icon_closed = ImageTk.PhotoImage(_make_folder_icon(False))
+        self._folder_icon_open = ImageTk.PhotoImage(_make_folder_icon(True))
+        self._file_icon = ImageTk.PhotoImage(_make_file_icon())
 
         self.old_var = tk.StringVar(value=initial_old)
         self.new_var = tk.StringVar(value=initial_new)
@@ -967,7 +1055,7 @@ class DirectoryDiffDialog(tk.Toplevel):
         self._settings_collapsed = False
         tk.Label(
             heading,
-            text="逐文件比较两个目录（例如两个版本解包 / 解码后的输出）。点击文件即可逐行查看文本差异；图片可预览并用系统默认应用打开。",
+            text="逐文件比较两个目录（例如两个版本解包 / 解码后的输出）。结果按文件夹树展开，点击文件即可并排逐行查看文本差异并高亮具体改动的字符；图片可预览并用系统默认应用打开。",
             bg=BG,
             fg=MUTED,
             font=(self.font_family, 9),
@@ -1075,6 +1163,20 @@ class DirectoryDiffDialog(tk.Toplevel):
             anchor="w",
             justify="left",
         ).grid(row=0, column=0, sticky="w")
+        self.expand_all_button = ttk.Button(
+            summary_bar,
+            text="全部展开",
+            style="Tool.TButton",
+            command=self._expand_all,
+        )
+        self.expand_all_button.grid(row=0, column=1, padx=(8, 0))
+        self.collapse_all_button = ttk.Button(
+            summary_bar,
+            text="全部收起",
+            style="Tool.TButton",
+            command=self._collapse_all,
+        )
+        self.collapse_all_button.grid(row=0, column=2, padx=(2, 0))
         self.show_same_check = ttk.Checkbutton(
             summary_bar,
             text="显示相同文件",
@@ -1082,7 +1184,7 @@ class DirectoryDiffDialog(tk.Toplevel):
             style="Card.TCheckbutton",
             command=self._on_toggle_same,
         )
-        self.show_same_check.grid(row=0, column=1, sticky="e")
+        self.show_same_check.grid(row=0, column=3, sticky="e", padx=(10, 0))
 
         paned = tk.PanedWindow(
             self.result_card,
@@ -1100,18 +1202,18 @@ class DirectoryDiffDialog(tk.Toplevel):
         list_frame.grid_rowconfigure(0, weight=1)
         self.tree = ttk.Treeview(
             list_frame,
-            columns=("status", "path", "old", "new"),
-            show="headings",
+            columns=("status", "old", "new"),
+            show="tree headings",
             selectmode="browse",
         )
+        self.tree.heading("#0", text="名称 / 文件夹树", anchor="w")
         self.tree.heading("status", text="状态")
-        self.tree.heading("path", text="相对路径")
         self.tree.heading("old", text="旧大小")
         self.tree.heading("new", text="新大小")
-        self.tree.column("status", width=72, minwidth=60, stretch=False, anchor="center")
-        self.tree.column("path", width=300, minwidth=160, stretch=True)
-        self.tree.column("old", width=78, minwidth=60, stretch=False, anchor="e")
-        self.tree.column("new", width=78, minwidth=60, stretch=False, anchor="e")
+        self.tree.column("#0", width=200, minwidth=130, stretch=True)
+        self.tree.column("status", width=56, minwidth=50, stretch=False, anchor="center")
+        self.tree.column("old", width=68, minwidth=56, stretch=False, anchor="e")
+        self.tree.column("new", width=68, minwidth=56, stretch=False, anchor="e")
         self.tree.grid(row=0, column=0, sticky="nsew")
         tree_y = ttk.Scrollbar(list_frame, orient="vertical", command=self.tree.yview)
         tree_y.grid(row=0, column=1, sticky="ns", padx=(2, 0))
@@ -1126,18 +1228,20 @@ class DirectoryDiffDialog(tk.Toplevel):
         self.tree.tag_configure("same_size", foreground=MUTED)
         self.tree.bind("<<TreeviewSelect>>", self._on_select)
         self.tree.bind("<Double-1>", self._on_tree_double_click)
+        self.tree.bind("<<TreeviewOpen>>", self._on_treeview_open)
+        self.tree.bind("<<TreeviewClose>>", self._on_treeview_close)
 
         self.detail = DiffDetailPanel(
             paned, font_family=self.font_family, mono_family=self.mono_family
         )
         self.detail.set_popout(self._open_current_in_window)
-        paned.add(list_frame, minsize=300, stretch="never", width=360)
+        paned.add(list_frame, minsize=340, stretch="never", width=440)
         paned.add(self.detail, minsize=480, stretch="always")
         self._set_empty(
             "还没有对比内容",
             "选择左右两个目录后点击“开始对比”。\n\n"
-            "结果会逐个文件列在左侧，点击 CSV / JSON / 代码可并排逐行查看差异；\n"
-            "图片（含 DDS）可预览并用系统默认应用打开。",
+            "结果会按文件夹树列在左侧，点击 CSV / JSON / 代码文件可并排逐行查看差异，\n"
+            "行内具体改动的字符会进一步高亮；图片（含 DDS）可预览并用系统默认应用打开。",
         )
 
     def _toggle_settings(self) -> None:
@@ -1328,43 +1432,51 @@ class DirectoryDiffDialog(tk.Toplevel):
             if row.get("status") not in {"same", "same_size"}
         ]
 
+    @staticmethod
+    def _new_tree_node() -> dict[str, Any]:
+        return {"dirs": {}, "files": [], "statuses": set(), "counts": {}}
+
+    @staticmethod
+    def _folder_status(statuses: set[str]) -> str:
+        if not statuses or statuses <= {"same", "same_size"}:
+            return "same"
+        if statuses <= {"added"}:
+            return "added"
+        if statuses <= {"removed"}:
+            return "removed"
+        return "changed"
+
+    @staticmethod
+    def _count_status(counts: dict[str, int], status: str) -> None:
+        counts["total"] += 1
+        if status == "added":
+            counts["added"] += 1
+        elif status == "removed":
+            counts["removed"] += 1
+        elif status in {"same", "same_size"}:
+            counts["same"] += 1
+        else:
+            counts["changed"] += 1
+
     def _populate_tree(self, *, select_first: bool) -> None:
-        previous_path = None
+        previous_path: str | None = None
         if self.tree.selection():
             old_iid = self.tree.selection()[0]
-            previous_path = self._rows_by_iid.get(old_iid, {}).get("path")
-        for iid in self.tree.get_children():
-            self.tree.delete(iid)
+            previous_path = self._rows_by_iid.get(old_iid, {}).get(
+                "path"
+            ) or self._folder_paths.get(old_iid)
+        existing = self.tree.get_children()
+        if existing:
+            self.tree.delete(*existing)
         self._rows_by_iid = {}
+        self._folder_paths = {}
+        self._folder_summaries = {}
+        self._folder_iids = []
         visible = self._visible_rows()
-        target_iid = None
-        for index, row in enumerate(visible, start=1):
-            iid = f"r{index}"
-            self._rows_by_iid[iid] = row
-            status = str(row.get("status", "error"))
-            self.tree.insert(
-                "",
-                "end",
-                iid=iid,
-                values=(
-                    STATUS_LABELS.get(status, status),
-                    row.get("path", ""),
-                    format_byte_size(row.get("old_size")),
-                    format_byte_size(row.get("new_size")),
-                ),
-                tags=(status,),
-            )
-            if previous_path is not None and row.get("path") == previous_path:
-                target_iid = iid
-        if target_iid is None and select_first and visible:
-            target_iid = "r1"
-        if target_iid is not None:
-            self.tree.selection_set(target_iid)
-            self.tree.focus(target_iid)
-            self._show_iid(target_iid)
-            self.tree.see(target_iid)
-        else:
+        if not visible:
             self._shown_iid = None
+            self._current_row = None
+            self.detail.set_popout(None)
             if self._report is not None:
                 if self._all_rows:
                     self.detail.show_message(
@@ -1373,7 +1485,179 @@ class DirectoryDiffDialog(tk.Toplevel):
                         "勾选“显示相同文件”可以查看全部文件。",
                     )
                 else:
-                    self.detail.show_message("没有匹配的文件", "两个目录中都没有符合筛选条件的文件。")
+                    self.detail.show_message(
+                        "没有匹配的文件", "两个目录中都没有符合筛选条件的文件。"
+                    )
+            return
+
+        root = self._new_tree_node()
+        for row in visible:
+            relative = str(row.get("path", ""))
+            parts = [part for part in relative.split("/") if part]
+            if not parts:
+                continue
+            node = root
+            for part in parts[:-1]:
+                child = node["dirs"].get(part)
+                if child is None:
+                    child = self._new_tree_node()
+                    node["dirs"][part] = child
+                node = child
+            node["files"].append(row)
+
+        def rollup(node: dict[str, Any]) -> tuple[set[str], dict[str, int]]:
+            statuses = {
+                str(row.get("status", "error")) for row in node["files"]
+            }
+            counts = {"total": 0, "added": 0, "removed": 0, "changed": 0, "same": 0}
+            for row in node["files"]:
+                self._count_status(counts, str(row.get("status", "error")))
+            for child in node["dirs"].values():
+                child_statuses, child_counts = rollup(child)
+                statuses |= child_statuses
+                for key in counts:
+                    counts[key] += child_counts[key]
+            node["statuses"] = statuses
+            node["counts"] = counts
+            return statuses, counts
+
+        rollup(root)
+        show_same = bool(self.show_same_var.get())
+        first_file_iid: str | None = None
+        first_changed_iid: str | None = None
+
+        def insert_children(
+            node: dict[str, Any], parent_iid: str, prefix: str
+        ) -> None:
+            nonlocal first_file_iid, first_changed_iid
+            for name in sorted(node["dirs"], key=str.casefold):
+                child = node["dirs"][name]
+                relative = f"{prefix}/{name}" if prefix else name
+                iid = f"d:{relative}"
+                status = self._folder_status(child["statuses"])
+                default_open = True if not show_same else any(
+                    item not in {"same", "same_size"}
+                    for item in child["statuses"]
+                )
+                is_open = self._folder_open.get(relative, default_open)
+                self._folder_open[relative] = is_open
+                self.tree.insert(
+                    parent_iid,
+                    "end",
+                    iid=iid,
+                    text=name,
+                    values=(STATUS_LABELS.get(status, status), "", ""),
+                    tags=(status,),
+                    image=(
+                        self._folder_icon_open if is_open else self._folder_icon_closed
+                    ),
+                    open=is_open,
+                )
+                self._folder_iids.append(iid)
+                self._folder_paths[iid] = relative
+                self._folder_summaries[iid] = dict(child["counts"])
+                insert_children(child, iid, relative)
+
+            files = sorted(
+                node["files"],
+                key=lambda item: str(item.get("path", "")).rsplit("/", 1)[-1].casefold(),
+            )
+            for row in files:
+                relative = str(row.get("path", ""))
+                name = relative.rsplit("/", 1)[-1]
+                iid = f"f:{relative}"
+                status = str(row.get("status", "error"))
+                self._rows_by_iid[iid] = row
+                self.tree.insert(
+                    parent_iid,
+                    "end",
+                    iid=iid,
+                    text=name,
+                    values=(
+                        STATUS_LABELS.get(status, status),
+                        format_byte_size(row.get("old_size")),
+                        format_byte_size(row.get("new_size")),
+                    ),
+                    tags=(status,),
+                    image=self._file_icon,
+                )
+                if first_file_iid is None:
+                    first_file_iid = iid
+                if first_changed_iid is None and status not in {"same", "same_size"}:
+                    first_changed_iid = iid
+
+        insert_children(root, "", "")
+
+        target_iid: str | None = None
+        if previous_path is not None:
+            file_iid = f"f:{previous_path}"
+            folder_iid = f"d:{previous_path}"
+            if file_iid in self._rows_by_iid:
+                target_iid = file_iid
+            elif folder_iid in self._folder_paths:
+                target_iid = folder_iid
+        if target_iid is None and select_first:
+            target_iid = first_changed_iid or first_file_iid
+        if target_iid is not None:
+            self._reveal_iid(target_iid)
+            self.tree.selection_set(target_iid)
+            self.tree.focus(target_iid)
+            if target_iid in self._rows_by_iid:
+                self._show_iid(target_iid)
+            else:
+                self._show_folder(target_iid)
+            self.tree.see(target_iid)
+
+    def _set_folder_open(self, iid: str, is_open: bool) -> None:
+        path = self._folder_paths.get(iid)
+        if path is None:
+            return
+        self._folder_open[path] = is_open
+        self.tree.item(
+            iid,
+            open=is_open,
+            image=self._folder_icon_open if is_open else self._folder_icon_closed,
+        )
+
+    def _toggle_folder(self, iid: str) -> None:
+        path = self._folder_paths.get(iid)
+        if path is None:
+            return
+        self._set_folder_open(iid, not self._folder_open.get(path, False))
+
+    def _on_treeview_open(self, _event: tk.Event) -> None:
+        self._sync_folder_event(True)
+
+    def _on_treeview_close(self, _event: tk.Event) -> None:
+        self._sync_folder_event(False)
+
+    def _sync_folder_event(self, is_open: bool) -> None:
+        iid = self.tree.focus()
+        path = self._folder_paths.get(iid)
+        if path is None:
+            return
+        self._folder_open[path] = is_open
+        self.tree.item(
+            iid,
+            image=self._folder_icon_open if is_open else self._folder_icon_closed,
+        )
+
+    def _expand_all(self) -> None:
+        for iid in list(self._folder_iids):
+            if self.tree.exists(iid):
+                self._set_folder_open(iid, True)
+
+    def _collapse_all(self) -> None:
+        for iid in list(self._folder_iids):
+            if self.tree.exists(iid):
+                self._set_folder_open(iid, False)
+
+    def _reveal_iid(self, iid: str) -> None:
+        parent = self.tree.parent(iid)
+        while parent:
+            if parent in self._folder_paths:
+                self._set_folder_open(parent, True)
+            parent = self.tree.parent(parent)
 
     def _on_toggle_same(self) -> None:
         if self._report is None:
@@ -1393,6 +1677,10 @@ class DirectoryDiffDialog(tk.Toplevel):
                 self.after_cancel(self._select_after)
             except tk.TclError:
                 pass
+            self._select_after = None
+        if iid in self._folder_paths:
+            self._show_folder(iid)
+            return
         self._select_after = self.after(
             80, lambda chosen=iid: self._show_selected(chosen)
         )
@@ -1407,24 +1695,52 @@ class DirectoryDiffDialog(tk.Toplevel):
         if iid in self._rows_by_iid:
             self._show_iid(iid)
 
+    def _show_folder(self, iid: str) -> None:
+        path = self._folder_paths.get(iid)
+        if path is None:
+            return
+        self._shown_iid = iid
+        self._current_row = None
+        self.detail.set_popout(None)
+        counts = self._folder_summaries.get(iid, {})
+        lines = [
+            f"文件夹：{path}/",
+            "",
+            f"当前列表中可见文件 {counts.get('total', 0)} 个：",
+            (
+                f"变化 {counts.get('changed', 0)} · 新增 {counts.get('added', 0)} · "
+                f"移除 {counts.get('removed', 0)} · 相同 {counts.get('same', 0)}"
+            ),
+            "",
+            "双击文件夹可以展开 / 收起；点击其中的文件查看逐行差异。",
+        ]
+        self.detail.show_message(f"{path}/", "\n".join(lines) + "\n")
+
     def _show_iid(self, iid: str) -> None:
         row = self._rows_by_iid.get(iid)
         if row is None:
             return
         self._shown_iid = iid
         self._current_row = row
+        self.detail.set_popout(self._open_current_in_window)
         self._render_detail(row)
 
-    def _on_tree_double_click(self, event: tk.Event) -> None:
+    def _on_tree_double_click(self, event: tk.Event) -> str | None:
         iid = self.tree.identify_row(event.y)
         if not iid:
-            return
+            return None
+        if iid in self._folder_paths:
+            self.tree.selection_set(iid)
+            self._show_folder(iid)
+            self._toggle_folder(iid)
+            return "break"
         row = self._rows_by_iid.get(iid)
         if row is None:
-            return
+            return None
         self.tree.selection_set(iid)
         self._show_iid(iid)
         self._open_file_diff_window(row)
+        return "break"
 
     def _open_current_in_window(self) -> None:
         if self._current_row is not None:
