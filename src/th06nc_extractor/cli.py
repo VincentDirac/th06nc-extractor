@@ -48,6 +48,7 @@ def _format_summary(summary: dict[str, Any]) -> str:
         lines = [
             "预演模式（未写入任何文件）",
             f"游戏目录：{game.get('game_dir', '')}",
+            f"版本：{game.get('edition_label', '未知')}",
             f"可执行文件：{game.get('executable') or '未找到'}",
             f"资源包：{', '.join(game.get('packages', [])) or '无'}",
             f"输出目录：{summary.get('output_dir', '')}",
@@ -75,6 +76,7 @@ def _format_summary(summary: dict[str, Any]) -> str:
     lines = [
         f"处理完成（{status_text}），用时 {summary.get('duration_seconds', 0)} 秒",
         f"游戏目录：{summary.get('game', {}).get('game_dir', '')}",
+        f"版本：{summary.get('game', {}).get('edition_label', '未知')}",
         f"输出目录：{summary.get('output_dir', '')}",
         f"资源包：{len(packages)} 个，写入 {written_packages}/{selected_packages} 个选中资源",
         (
@@ -361,6 +363,7 @@ def _handle_check(args: argparse.Namespace) -> int:
         _print_json(result)
     else:
         print(f"游戏目录：{result['game_dir']}")
+        print(f"版本：{result.get('edition_label', '未知')}")
         print(f"可执行文件：{result['executable'] or '未找到'}")
         print(f"数据目录：{result['data_dir'] or '未找到'}")
         print(f"PKGL 资源包（{len(result['packages'])}）：{', '.join(result['packages']) or '无'}")

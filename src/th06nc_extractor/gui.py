@@ -39,7 +39,12 @@ from .diff_gui import (
     _open_folder,
     _open_with_default_app,
 )
-from .discovery import discover_game, normalize_game_dir
+from .discovery import (
+    EDITION_CLASSIC,
+    discover_game,
+    edition_label,
+    normalize_game_dir,
+)
 from .errors import ConfigError, Th06Error
 from .filediff import (
     TEXT_PREVIEW_LIMIT,
@@ -2452,7 +2457,8 @@ class ExtractorApp:
         raw = self.game_var.get().strip()
         if not raw:
             self.game_status.configure(
-                text="请选择包含 th06nc.exe 与 data 文件夹的游戏目录", foreground=MUTED
+                text="请选择新典目录（th06nc.exe + data）或原典目录（th06c.exe + 根目录 PKGL 资源包）",
+                foreground=MUTED,
             )
             return
         files = discover_game(
@@ -2468,15 +2474,19 @@ class ExtractorApp:
         elif files.packages and files.exe_path:
             self.game_status.configure(
                 text=(
-                    f"已找到 {files.exe_path.name} 与 {len(files.packages)} 个 PKGL 资源包："
+                    f"已识别为{edition_label(files.edition)}："
+                    f"{files.exe_path.name} + {len(files.packages)} 个 PKGL 资源包："
                     + "、".join(package.stem for package in files.packages)
                 ),
                 foreground=SUCCESS,
             )
         elif files.packages:
+            expected_exe = (
+                "th06c.exe" if files.edition == EDITION_CLASSIC else self.config.executable
+            )
             self.game_status.configure(
                 text=(
-                    f"已找到 {len(files.packages)} 个资源包，但未找到 {self.config.executable}；"
+                    f"已找到 {len(files.packages)} 个资源包，但未找到 {expected_exe}；"
                     "可关闭“提取 EXE 资源清单”后继续"
                 ),
                 foreground=WARNING,
@@ -2506,7 +2516,7 @@ class ExtractorApp:
         initial = self.game_var.get().strip()
         initial_dir = str(Path(initial).parent) if initial and Path(initial).parent.exists() else str(Path.home())
         selected = filedialog.askdirectory(
-            parent=self.root, title="选择游戏目录（包含 th06nc.exe 与 data）", initialdir=initial_dir
+            parent=self.root, title="选择游戏目录（新典 th06nc 或原典 th06c）", initialdir=initial_dir
         )
         if selected:
             self.game_var.set(str(Path(selected)))
@@ -2665,14 +2675,17 @@ class ExtractorApp:
         if config.extract_packages and not files.packages:
             messagebox.showerror(
                 "未找到资源包",
-                "数据目录中没有可解包的 PKGL 资源包：\n" + "\n".join(files.warnings),
+                "游戏目录中没有可解包的 PKGL 资源包：\n" + "\n".join(files.warnings),
                 parent=self.root,
             )
             return
         if config.collect_exe_resources and files.exe_path is None:
+            expected_exe = (
+                "th06c.exe" if files.edition == EDITION_CLASSIC else config.executable
+            )
             messagebox.showerror(
                 "未找到可执行文件",
-                f"未在游戏目录中找到 {config.executable}。\n"
+                f"未在游戏目录中找到 {expected_exe}。\n"
                 "请确认选择的是游戏根目录，或在配置中修改 executable，"
                 "或关闭“提取 EXE 资源清单”。",
                 parent=self.root,

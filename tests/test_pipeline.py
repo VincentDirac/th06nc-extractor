@@ -6,6 +6,7 @@ from threading import Event
 from typing import Any
 
 import pytest
+from helpers import EXE_RESOURCE_PATHS, RESOURCE_CONTENTS, build_pkgl
 
 from th06nc_extractor.config import AppConfig
 from th06nc_extractor.ecl import resolve_thecl
@@ -131,6 +132,38 @@ def test_pipeline_full_run(synthetic_game, tmp_path):
         assert (output / "reports" / name).is_file(), name
     run_report = _load(output / "reports" / "run.json")
     assert run_report["status"] == "ok"
+
+
+def test_pipeline_classic_root_layout(tmp_path, synthetic_game):
+    root = tmp_path / "th06c"
+    root.mkdir()
+    build_pkgl(
+        root / "th06CM.dat",
+        RESOURCE_CONTENTS,
+        compress_names={"readme.txt"},
+    )
+    exe = root / "th06c.exe"
+    exe.write_bytes(
+        b"MZ\x90\x00\x00" + b"\x00".join(
+            item.encode("ascii") for item in EXE_RESOURCE_PATHS
+        ) + b"\x00"
+    )
+    output = tmp_path / "out-classic"
+    config = _base_config(synthetic_game, output)
+    config.game_dir = str(root)
+    summary = run_pipeline(config)
+
+    assert summary["status"] == "ok", summary.get("issues")
+    assert summary["game"]["edition"] == "classic"
+    assert summary["game"]["edition_label"] == "原典（TH06C）"
+    assert summary["game"]["packages"] == ["th06CM.dat"]
+    assert summary["game"]["executable"] == str(exe.resolve())
+    assert summary["steps"]["packages"][0]["written"] == 5
+    assert summary["steps"]["ecl"]["parsed"] == 1
+    assert summary["steps"]["textures"]["converted"] == 1
+    assert summary["steps"]["audit"]["status"] == "ok"
+    assert (output / "resources" / "scripts" / "th06CM" / "ecl" / "ecl01.ecl").is_file()
+    assert (output / "textures-png" / "th06CM" / "textures" / "test.png").is_file()
 
 
 def test_pipeline_on_demand_ecl_and_thecl(synthetic_game, tmp_path):

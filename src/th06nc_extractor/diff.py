@@ -15,7 +15,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
-from .discovery import discover_game, resolve_executable
+from .discovery import EDITION_CLASSIC, discover_game
 from .errors import Th06Error
 from .msgpack_codec import decode_bytes as decode_msgpack_bytes
 from .pkgl import (
@@ -529,9 +529,11 @@ def compare_games(
         # Let the previous package buffers be reclaimed before the next pair.
         del old_raw, new_raw, old_records, new_records
 
+    # 原典的 PKGL 直接放在游戏根目录，根目录可能混有已手动解包的杂项文件；
+    # 版本对比不把这些松散的调试产物当成“外部文件”来比较。
     loose_results = _compare_loose_files(
-        old_files.data_dir,
-        new_files.data_dir,
+        None if old_files.edition == EDITION_CLASSIC else old_files.data_dir,
+        None if new_files.edition == EDITION_CLASSIC else new_files.data_dir,
         metadata_only=metadata_only,
         include_patterns=patterns,
         extract_dir=extract_root,
@@ -541,8 +543,8 @@ def compare_games(
     total_extracted_resources += loose_extracted
     total_extracted_files += loose_extracted
 
-    old_exe = resolve_executable(old_files.game_dir, executable)
-    new_exe = resolve_executable(new_files.game_dir, executable)
+    old_exe = old_files.exe_path
+    new_exe = new_files.exe_path
     executable_report = _file_status(old_exe, new_exe, metadata_only)
     executable_report["old_path"] = str(old_exe) if old_exe else None
     executable_report["new_path"] = str(new_exe) if new_exe else None

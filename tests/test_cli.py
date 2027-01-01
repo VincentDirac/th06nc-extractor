@@ -98,6 +98,43 @@ def test_cli_check(synthetic_game, tmp_path, capsys):
     assert "结论" in capsys.readouterr().out
 
 
+def test_cli_check_classic_game(tmp_path, capsys):
+    root = tmp_path / "th06c"
+    root.mkdir()
+    (root / "th06c.exe").write_bytes(b"MZ")
+    (root / "th06CM.dat").write_bytes(b"PKGL" + b"\x00" * 16)
+    (root / "th06ST.dat").write_bytes(b"PKGL" + b"\x00" * 16)
+    (root / "msg1.dat").write_bytes(b"loose classic text")
+
+    config_path = tmp_path / "check-classic.toml"
+    capsys.readouterr()
+    code = main(
+        [
+            "check",
+            "--config",
+            str(config_path),
+            "--game",
+            str(root),
+            "--json",
+        ]
+    )
+    result = json.loads(capsys.readouterr().out)
+    assert code == 0
+    assert result["edition"] == "classic"
+    assert result["edition_label"] == "原典（TH06C）"
+    assert result["ready"] is True
+    assert result["executable"].endswith("th06c.exe")
+    assert result["packages"] == ["th06CM.dat", "th06ST.dat"]
+    assert result["warnings"] == []
+
+    capsys.readouterr()
+    code = main(["check", "--config", str(config_path), "--game", str(root)])
+    out = capsys.readouterr().out
+    assert code == 0
+    assert "版本：原典（TH06C）" in out
+    assert "结论：可以开始处理" in out
+
+
 def test_cli_run_with_include(synthetic_game, tmp_path, capsys):
     config_path = tmp_path / "run.toml"
     output = tmp_path / "out-cli"

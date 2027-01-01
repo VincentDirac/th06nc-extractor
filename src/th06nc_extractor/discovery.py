@@ -9,6 +9,20 @@ from typing import Any
 
 PKGL_MAGIC = b"PKGL"
 
+EDITION_NEW_CLASSIC = "new_classic"
+EDITION_CLASSIC = "classic"
+EDITION_STANDARD = "standard"
+EDITION_LABELS: dict[str, str] = {
+    EDITION_NEW_CLASSIC: "新典（TH06NC）",
+    EDITION_CLASSIC: "原典（TH06C）",
+    EDITION_STANDARD: "原版 / 汉化版（标准 TH06 DAT）",
+}
+
+
+def edition_label(edition: str) -> str:
+    """Human-readable label for a detected game edition."""
+    return EDITION_LABELS.get(edition, edition)
+
 
 @dataclass
 class GameFiles:
@@ -18,18 +32,28 @@ class GameFiles:
     packages: list[Path] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
     input_path: Path | None = None
+    edition: str = EDITION_NEW_CLASSIC
 
     @property
     def ok(self) -> bool:
-        return self.game_dir.is_dir() and bool(self.packages or self.exe_path)
+        return (
+            self.edition != EDITION_STANDARD
+            and self.game_dir.is_dir()
+            and bool(self.packages or self.exe_path)
+        )
 
     @property
     def has_game_assets(self) -> bool:
-        return bool(self.packages) or self.exe_path is not None
+        return (
+            self.edition != EDITION_STANDARD
+            and (bool(self.packages) or self.exe_path is not None)
+        )
 
     def to_dict(self) -> dict[str, Any]:
         return {
             "game_dir": str(self.game_dir),
+            "edition": self.edition,
+            "edition_label": edition_label(self.edition),
             "executable": str(self.exe_path) if self.exe_path else None,
             "data_dir": str(self.data_dir) if self.data_dir else None,
             "packages": [package.name for package in self.packages],
@@ -39,7 +63,7 @@ class GameFiles:
 
 
 def normalize_game_dir(path: Path | str, data_subdir: str = "data") -> Path:
-    """Accept a game directory, ``th06nc.exe``, a DAT file or the data folder."""
+    """Accept a game directory, EXE, DAT file or the data folder."""
     candidate = Path(path).expanduser()
     if candidate.is_file():
         suffix = candidate.suffix.lower()
@@ -96,6 +120,73 @@ def _looks_like_pkgl(path: Path) -> bool:
         return False
 
 
+def _looks_like_standard_th06(game_dir: Path) -> bool:
+    """True for 2002 original / localized TH06 folders using standard DATs."""
+    try:
+        children = sorted(game_dir.iterdir(), key=lambda item: item.name.casefold())
+    except OSError:
+        return False
+    for child in children:
+        if not child.is_file() or child.suffix.lower() != ".dat":
+            continue
+        if child.name.casefold().startswith("th06") and not _looks_like_pkgl(child):
+            return True
+    return False
+
+
+def _requested_package_map(package_filter: Iterable[str]) -> dict[str, str]:
+    requested = [
+        item.strip()[:-4] if item.strip().lower().endswith(".dat") else item.strip()
+        for item in package_filter
+        if item.strip()
+    ]
+    return {item.casefold(): item for item in requested}
+
+
+def _scan_pkgl_directory(
+    directory: Path | None,
+    requested_map: dict[str, str],
+    *,
+    warn_non_pkgl: bool,
+) -> tuple[list[Path], list[str]]:
+    if directory is None or not directory.is_dir():
+        return [], []
+    try:
+        children = sorted(directory.iterdir(), key=lambda item: item.name.casefold())
+    except OSError as error:
+        return [], [f"无法读取目录 {directory}: {error}"]
+
+    found: list[Path] = []
+    warnings: list[str] = []
+    for child in children:
+        if not child.is_file() or child.suffix.lower() != ".dat":
+            continue
+        if requested_map and child.stem.casefold() not in requested_map:
+            continue
+        if not _looks_like_pkgl(child):
+            if warn_non_pkgl:
+                warnings.append(f"已跳过非 PKGL 文件: {child.name}")
+            continue
+        found.append(child)
+    return found, warnings
+
+
+def _missing_package_warnings(
+    found: list[Path], requested_map: dict[str, str]
+) -> list[str]:
+    if not requested_map:
+        return []
+    found_stems = {item.stem.casefold() for item in found}
+    missing = [
+        original
+        for key, original in requested_map.items()
+        if key not in found_stems
+    ]
+    if not missing:
+        return []
+    return ["未找到指定的资源包: " + ", ".join(missing)]
+
+
 def discover_game(
     path: Path | str,
     *,
@@ -103,7 +194,15 @@ def discover_game(
     data_subdir: str = "data",
     package_filter: Iterable[str] = (),
 ) -> GameFiles:
-    """Inspect the selected location and report what can be processed."""
+    """Inspect the selected location and report what can be processed.
+
+    Three layouts are recognised automatically:
+
+    * 新典（TH06NC）：``th06nc.exe`` + ``data/`` 下的 PKGL 资源包；
+    * 原典（TH06C）：``th06c.exe`` + 游戏根目录下的 ``th06*.dat`` PKGL 资源包；
+    * 原版 / 汉化版 TH06：标准 TH06 DAT（非 PKGL），会被明确标记为不支持，
+      提示改用 ``thwiki-extract`` / ``thtk``，不会误认成原典。
+    """
     input_path = Path(path).expanduser()
     if not input_path.exists():
         return GameFiles(
@@ -118,48 +217,98 @@ def discover_game(
         files.warnings.append(f"不是有效的游戏目录: {game_dir}")
         return files
 
-    files.exe_path = resolve_executable(game_dir, executable)
+    requested_map = _requested_package_map(package_filter)
+    nested_data = game_dir / data_subdir
+    new_data_dir = nested_data if nested_data.is_dir() else None
+    new_packages, new_package_warnings = _scan_pkgl_directory(
+        new_data_dir, requested_map, warn_non_pkgl=True
+    )
+    # 原典把 PKGL 直接放在游戏根目录；根目录同时存在 msg*.dat 等普通文件，
+    # 因此这里静默忽略非 PKGL 的 DAT，避免产生大量无关提示。
+    classic_packages, _classic_ignored = _scan_pkgl_directory(
+        game_dir, requested_map, warn_non_pkgl=False
+    )
+    # Layout detection must not depend on the package filter: asking for a
+    # missing package should still report the directory as 原典 / 新典.
+    new_has_pkgl = bool(
+        _scan_pkgl_directory(new_data_dir, {}, warn_non_pkgl=False)[0]
+    )
+    classic_has_pkgl = bool(
+        _scan_pkgl_directory(game_dir, {}, warn_non_pkgl=False)[0]
+    )
+
+    requested_name = Path(executable).name.casefold()
+    new_exe = _find_case_insensitive(game_dir, "th06nc.exe")
+    classic_exe = _find_case_insensitive(game_dir, "th06c.exe")
+    configured_exe = resolve_executable(game_dir, executable)
+
+    if requested_name == "th06c.exe" and classic_has_pkgl:
+        edition = EDITION_CLASSIC
+    elif new_has_pkgl:
+        edition = EDITION_NEW_CLASSIC
+    elif classic_has_pkgl:
+        edition = EDITION_CLASSIC
+    elif _looks_like_standard_th06(game_dir):
+        edition = EDITION_STANDARD
+    else:
+        edition = EDITION_NEW_CLASSIC
+    files.edition = edition
+
+    if edition == EDITION_STANDARD:
+        files.data_dir = None
+        files.packages = []
+        files.exe_path = (
+            _find_case_insensitive(game_dir, "th06.exe") or classic_exe
+        )
+        files.warnings.append(
+            "检测到标准 TH06 DAT（原版 / 汉化版），不是原典 PKGL；"
+            "请使用 thwiki-extract 或 thtk/thdat 解包"
+        )
+        files.warnings.append(
+            "本工具直接处理原典（th06c.exe + 根目录 PKGL 资源包）"
+            "和新典（th06nc.exe + data/PKGL 资源包）"
+        )
+        return files
+
+    preferred_exe = classic_exe if edition == EDITION_CLASSIC else new_exe
+    if requested_name in {"th06nc.exe", "th06c.exe"}:
+        files.exe_path = preferred_exe or configured_exe
+    else:
+        files.exe_path = configured_exe or preferred_exe
+
+    if edition == EDITION_CLASSIC:
+        files.data_dir = game_dir
+        files.packages = classic_packages
+        if files.exe_path is None:
+            files.warnings.append(
+                "未在游戏目录中找到 th06c.exe"
+                "（可提取 DAT，但无法生成 EXE 资源清单）"
+            )
+        files.warnings.extend(
+            _missing_package_warnings(classic_packages, requested_map)
+        )
+        if not classic_packages:
+            files.warnings.append(
+                f"原典游戏目录中没有可用的 PKGL 资源包: {game_dir}"
+            )
+        return files
+
+    files.data_dir = new_data_dir
+    files.packages = new_packages
     if files.exe_path is None:
         files.warnings.append(
-            f"未在游戏目录中找到 {executable}（可提取 DAT，但无法生成 EXE 资源清单）"
+            f"未在游戏目录中找到 {executable}"
+            "（可提取 DAT，但无法生成 EXE 资源清单）"
         )
-
-    data_dir = game_dir / data_subdir
-    if data_dir.is_dir():
-        files.data_dir = data_dir
+    if new_data_dir is None:
+        files.warnings.append(f"未找到数据目录: {nested_data}")
     else:
-        files.warnings.append(f"未找到数据目录: {data_dir}")
-
-    if files.data_dir is not None:
-        requested = [
-            item.strip()[:-4] if item.strip().lower().endswith(".dat") else item.strip()
-            for item in package_filter
-            if item.strip()
-        ]
-        requested_map = {item.casefold(): item for item in requested}
-        found: list[Path] = []
-        for child in sorted(files.data_dir.iterdir(), key=lambda item: item.name.casefold()):
-            if not child.is_file() or child.suffix.lower() != ".dat":
-                continue
-            if requested_map and child.stem.casefold() not in requested_map:
-                continue
-            if not _looks_like_pkgl(child):
-                files.warnings.append(f"已跳过非 PKGL 文件: {child.name}")
-                continue
-            found.append(child)
-        files.packages = found
-        if requested_map:
-            found_stems = {item.stem.casefold() for item in found}
-            missing = [
-                original
-                for key, original in requested_map.items()
-                if key not in found_stems
-            ]
-            if missing:
-                files.warnings.append(
-                    "未找到指定的资源包: " + ", ".join(missing)
-                )
-        if not found:
-            files.warnings.append(f"数据目录中没有可用的 PKGL 资源包: {files.data_dir}")
-
+        files.warnings.extend(new_package_warnings)
+        files.warnings.extend(
+            _missing_package_warnings(new_packages, requested_map)
+        )
+        if not new_packages:
+            files.warnings.append(
+                f"数据目录中没有可用的 PKGL 资源包: {files.data_dir}"
+            )
     return files

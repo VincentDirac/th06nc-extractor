@@ -7,6 +7,7 @@
 - **统一的输出目录**：解包资源一次写到最终位置，不再维护 `extracted` / `extracted-organized` 两套副本。
 - **桌面图形界面**：Tkinter 编写，窗口可随屏幕调整并支持纵向滚动，可选择游戏目录和输出目录、按资源包 / 通配符按需提取。
 - **命令行**：`th06nc-extractor`（以及直接启动界面的 `th06nc-extractor-gui`）。命令和生成的可执行文件刻意不叫 `th06nc`，避免与游戏本体 `th06nc.exe` 重名。
+- **红魔乡版本识别**：自动区分新典（`th06nc.exe` + `data/` 下的 PKGL 资源包）和原典（`th06c.exe` + 根目录 `th06*.dat` PKGL 资源包），两者共用同一套 PKGL / DDS / ECL 管线；如果误选了 2002 原版或汉化版的标准 TH06 DAT 目录，会明确提示改用 `thwiki-extract` / `thtk`，不会误认成原典。
 - **TOML 配置**：记住常用选项，也支持每个配置项单独覆盖。
 - **内置 ECL 解析器**：针对 TH06NC 的反汇编（`.asm`）与结构化 JSON，已识别 NC 新增的 opcode 200 / 201 与 timeline 14，不再报未知警告；同时随包附带可用的 `thecl.exe` 生成参考输出。
 - **版本对比**：`diff` 命令在内存中比较两个游戏版本的资源包与外部文件，不解包、不占磁盘，并可只把新增 / 变化的文件提取出来。
@@ -28,7 +29,7 @@ uv run th06nc-extractor gui
 uv run th06nc-extractor run --game "D:\Games\TH06NC" --output "D:\Games\TH06NC-extracted"
 ```
 
-`--game` / `--output` 都可以省略；没有指定时使用配置文件中的值。游戏路径可以是游戏根目录、`th06nc.exe`、`data` 文件夹，或者某个 `.dat` 文件，工具会自动归一化到游戏目录。
+`--game` / `--output` 都可以省略；没有指定时使用配置文件中的值。游戏路径可以是新典目录（`th06nc.exe` + `data/`）、原典目录（`th06c.exe` + 根目录 PKGL `th06*.dat`）、对应的 EXE、`data` 文件夹或某个 `.dat` 文件，工具会自动归一化到游戏目录并识别版本。
 
 不使用 uv 时也可以 `pip install -e .` 后运行 `th06nc-extractor`。
 
@@ -36,7 +37,7 @@ uv run th06nc-extractor run --game "D:\Games\TH06NC" --output "D:\Games\TH06NC-e
 
 `uv run th06nc-extractor gui`（或不带任何子命令）会打开桌面窗口：
 
-1. 选择游戏目录，界面会立即显示识别到的 EXE、data 目录和资源包数量。
+1. 选择游戏目录，界面会立即显示识别到的版本（新典 / 原典）、EXE、数据目录和资源包数量。
 2. 需要时修改输出目录；留空则输出到游戏目录旁的 `<游戏目录名>-extracted`。
 3. 在“处理选项”中勾选需要的步骤：解包、EXE 资源清单、MessagePack 解码、本地化对照表、ECL 解析、调用 `thecl.exe`、BGM 解密、DDS 转 PNG、跳过已有 PNG、运行前清理输出。
 4. 点击“按需选择…”可以打开资源选择对话框：
@@ -305,8 +306,8 @@ uv run th06nc-extractor config set game_dir "D:\Games\TH06NC" include_patterns "
 | --- | --- | --- |
 | `game_dir` | `""` | 游戏目录、EXE、data 目录或 DAT 文件 |
 | `output_dir` | `""` | 输出目录；留空为 `<游戏目录>-extracted` |
-| `executable` | `"th06nc.exe"` | 要扫描资源路径的游戏可执行文件名 |
-| `data_dir` | `"data"` | 游戏目录内的 DAT 子目录名 |
+| `executable` | `"th06nc.exe"` | 要扫描资源路径的游戏可执行文件名；原典目录会自动识别为 `th06c.exe` |
+| `data_dir` | `"data"` | 新典目录内的 DAT 子目录名；原典的 PKGL 直接从游戏根目录读取 |
 | `packages` | `[]` | 只处理的资源包名列表；留空为全部 |
 | `include_patterns` | `[]` | 资源包含 / 排除规则；留空为全部 |
 | `layout` | `"category"` | `category` 按类型分组，`package` 按资源包分组 |

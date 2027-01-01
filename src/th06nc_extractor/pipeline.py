@@ -17,7 +17,7 @@ from . import __version__
 from .audio import decode_bgm_file
 from .audit import run_audit
 from .config import AppConfig
-from .discovery import GameFiles, discover_game
+from .discovery import EDITION_CLASSIC, GameFiles, discover_game
 from .ecl import build_th06_eclmap, resolve_thecl, run_thecl, write_ecl_outputs
 from .errors import ConfigError, DiscoveryError, PipelineCancelled
 from .exe_resources import build_exe_report, write_exe_report
@@ -208,7 +208,10 @@ def build_plan(config: AppConfig) -> list[str]:
 
 def _resolve_game(config: AppConfig) -> tuple[GameFiles, Path, Path]:
     if not config.game_dir.strip():
-        raise DiscoveryError("尚未选择游戏目录，请先指定包含 th06nc.exe 与 data 文件夹的位置")
+        raise DiscoveryError(
+            "尚未选择游戏目录，请先指定包含 th06nc.exe 与 data 文件夹的新典目录，"
+            "或包含 th06c.exe 与根目录 PKGL 资源包的原典目录"
+        )
     files = discover_game(
         config.game_dir,
         executable=config.executable,
@@ -221,8 +224,9 @@ def _resolve_game(config: AppConfig) -> tuple[GameFiles, Path, Path]:
         detail = "；".join(files.warnings) or "未找到 PKGL 资源包"
         raise DiscoveryError(f"没有可解包的 DAT：{detail}")
     if config.collect_exe_resources and files.exe_path is None:
+        expected = "th06c.exe" if files.edition == EDITION_CLASSIC else config.executable
         raise DiscoveryError(
-            f"未在游戏目录中找到 {config.executable}；"
+            f"未在游戏目录中找到 {expected}；"
             "请检查 executable 配置，或关闭“提取 EXE 资源清单”"
         )
     output_dir = resolve_output_dir(config, files.game_dir)
