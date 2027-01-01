@@ -459,9 +459,7 @@ def test_directory_diff_popout_file_window(tk_root, tmp_path):
             pass
 
 
-def test_detail_panel_async_large_text_diff(tk_root):
-    import time
-
+def test_detail_panel_large_text_diff_renders(tk_root):
     from th06nc_extractor.diff_gui import DiffDetailPanel
 
     panel = DiffDetailPanel(
@@ -477,17 +475,39 @@ def test_detail_panel_async_large_text_diff(tk_root):
         old_text, new_text = "\n".join(old_lines), "\n".join(new_lines)
         assert len(old_text) + len(new_text) > 300_000
 
-        result = panel.show_text_diff("large.txt", old_text, new_text)
-        assert result is None
-        assert panel._text_diff is None  # placeholder shown while diffing
+        widget = panel.show_text_diff("large.txt", old_text, new_text)
+        assert panel._text_diff is widget
+        assert len(widget.rows) == 6000
+        assert widget.change_starts
+        changed = [row for row in widget.rows if row.tag != "equal"]
+        assert len(changed) == 1
+        assert changed[0].new_text == "line 03000 changed"
+    finally:
+        try:
+            if panel.winfo_exists():
+                panel.destroy()
+        except tk.TclError:
+            pass
 
-        deadline = time.time() + 5
-        while panel._text_diff is None and time.time() < deadline:
-            tk_root.update()
-            time.sleep(0.01)
+
+def test_detail_panel_text_diff_after_image_pair_fills_body(tk_root):
+    from PIL import Image
+
+    from th06nc_extractor.diff_gui import DiffDetailPanel
+
+    tk_root.geometry("1400x900")
+    panel = DiffDetailPanel(tk_root, font_family="Arial", mono_family="Courier")
+    panel.pack(fill="both", expand=True)
+    try:
+        panel.show_image_pair(
+            "a.png", Image.new("RGB", (8, 8), "red"), Image.new("RGB", (8, 8), "blue")
+        )
+        assert panel.body.grid_columnconfigure(1)["weight"] == 1
+        panel.show_text_diff("a.json", '{"a": 1}', '{"a": 2}')
+        tk_root.update_idletasks()
+        assert panel.body.grid_columnconfigure(1)["weight"] == 0
         assert panel._text_diff is not None
-        assert len(panel._text_diff.rows) == 6000
-        assert panel._text_diff.change_starts
+        assert panel._text_diff.winfo_width() >= panel.body.winfo_width() - 32
     finally:
         try:
             if panel.winfo_exists():

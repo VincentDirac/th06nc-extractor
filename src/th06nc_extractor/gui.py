@@ -53,6 +53,7 @@ from .pipeline import ProgressEvent, resolve_output_dir, run_pipeline
 from .pkgl import read_package, safe_name
 from .resources import resource_selected
 from .textures import decode_image_bytes
+from .worker import pause_cyclic_gc, resume_cyclic_gc
 
 BG = "#f1f5f9"
 CARD = "#ffffff"
@@ -454,6 +455,7 @@ class DiffDialog(tk.Toplevel):
         self._rows_by_iid: dict[str, dict[str, Any]] = {}
         self._shown_iid: str | None = None
         self._select_after: str | None = None
+        self._gc_paused = False
         self._current_row: dict[str, Any] | None = None
         self._blob_cache: dict[tuple[str, str, str, str], bytes | None] = {}
 
@@ -1423,8 +1425,15 @@ class DiffDialog(tk.Toplevel):
             except Exception as error:  # noqa: BLE001 - surfaced in the dialog
                 self._queue.put(("error", f"{type(error).__name__}: {error}"))
 
+        pause_cyclic_gc()
+        self._gc_paused = True
         threading.Thread(target=worker, daemon=True).start()
         self.after(80, self._poll_queue)
+
+    def _resume_gc(self) -> None:
+        if self._gc_paused:
+            self._gc_paused = False
+            resume_cyclic_gc()
 
     def _poll_queue(self) -> None:
         if not self.winfo_exists():
@@ -1447,6 +1456,7 @@ class DiffDialog(tk.Toplevel):
             self.after(80, self._poll_queue)
 
     def _finish(self, report: dict[str, Any]) -> None:
+        self._resume_gc()
         self._report = report
         self._blob_cache = {}
         self._all_rows = self._collect_rows(report)
@@ -1498,6 +1508,7 @@ class DiffDialog(tk.Toplevel):
         self._populate_tree(select_first=True)
 
     def _finish_error(self, message: str) -> None:
+        self._resume_gc()
         self.status_var.set("对比失败")
         self._set_busy(False)
         self._set_empty(
@@ -1602,6 +1613,7 @@ class ExtractorApp:
         self._last_output_dir = ""
         self._status_after: str | None = None
         self._lockable: list[tuple[ttk.Widget, str]] = []
+        self._gc_paused = False
         self._scope_packages: list[str] = list(self.config.packages)
         self._scope_patterns: list[str] = list(self.config.include_patterns)
 
@@ -2692,11 +2704,18 @@ class ExtractorApp:
         self._set_busy(True)
         self._set_progress(0.0, "正在准备…")
         self._last_output_dir = str(resolve_output_dir(config, files.game_dir))
+        pause_cyclic_gc()
+        self._gc_paused = True
         self._worker = threading.Thread(
             target=self._worker_main, args=(config,), daemon=True
         )
         self._worker.start()
         self.root.after(60, self._poll_queue)
+
+    def _resume_gc(self) -> None:
+        if self._gc_paused:
+            self._gc_paused = False
+            resume_cyclic_gc()
 
     def _worker_main(self, config: AppConfig) -> None:
         def on_progress(event: ProgressEvent) -> None:
@@ -2753,6 +2772,7 @@ class ExtractorApp:
             self.root.after(60, self._poll_queue)
 
     def _on_done(self, summary: dict[str, Any]) -> None:
+        self._resume_gc()
         self._running = False
         self._set_busy(False)
         issues = list(summary.get("issues", []))
@@ -2795,12 +2815,14 @@ class ExtractorApp:
             )
 
     def _on_cancelled(self) -> None:
+        self._resume_gc()
         self._running = False
         self._set_busy(False)
         self._append_log("已取消。已生成的部分文件会保留，重新运行时默认跳过已有 PNG。")
         self.progress_status.configure(text="已取消")
 
     def _on_error(self, message: str, detail: str) -> None:
+        self._resume_gc()
         self._running = False
         self._set_busy(False)
         self._append_log(f"处理失败：{message}")

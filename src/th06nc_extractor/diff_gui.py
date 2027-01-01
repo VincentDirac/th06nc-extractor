@@ -31,6 +31,7 @@ from .filediff import (
     text_diff_rows,
 )
 from .textures import decode_image_bytes
+from .worker import pause_cyclic_gc, resume_cyclic_gc
 
 BG = "#f1f5f9"
 CARD = "#ffffff"
@@ -55,9 +56,6 @@ IMAGE_SUFFIXES = frozenset(
     {".dds", ".png", ".jpg", ".jpeg", ".bmp", ".gif", ".webp", ".tif", ".tiff"}
 )
 
-# Combined text longer than this is diffed in a worker thread so the window
-# stays responsive; smaller texts finish in a few milliseconds synchronously.
-ASYNC_TEXT_DIFF_THRESHOLD = 300_000
 
 
 def _sha256_bytes(data: bytes) -> str:
@@ -212,6 +210,9 @@ class SideBySideTextDiff(tk.Frame):
         self.change_starts: list[int] = []
         self.summary_text = ""
         self._change_index = -1
+        self._sash_ratio = 0.5
+        self._paned_width = 0
+        self._sash_after: str | None = None
 
         self.grid_columnconfigure(0, weight=1)
         self.grid_rowconfigure(0, weight=1)
@@ -246,6 +247,12 @@ class SideBySideTextDiff(tk.Frame):
         ) = self._make_pane(self.paned)
         self.paned.add(left_pane, minsize=220, stretch="always")
         self.paned.add(right_pane, minsize=220, stretch="always")
+        # tk.PanedWindow does not reliably grow both panes to fill the widget
+        # after the window is enlarged/maximized on every Tk/DPI combination,
+        # which leaves an empty strip on the right.  Place the sash ourselves
+        # whenever the paned width changes and keep the 50/50 split.
+        self.paned.bind("<Configure>", self._on_paned_configure)
+        self.paned.bind("<ButtonRelease-1>", self._on_sash_released)
         self.old_title_label.configure(text=old_title)
         self.old_meta_label.configure(text=old_meta)
         self.new_title_label.configure(text=new_title)
@@ -270,6 +277,47 @@ class SideBySideTextDiff(tk.Frame):
         self.right_content.tag_configure("gap", background="#f1f5f9")
         self.left_gutter.tag_configure("current", background="#fde68a")
         self.right_gutter.tag_configure("current", background="#fde68a")
+
+    def _on_paned_configure(self, event: tk.Event) -> None:
+        width = int(getattr(event, "width", 0) or 0)
+        if width <= 0 or width == self._paned_width:
+            return
+        if self._paned_width > 0:
+            try:
+                sash = self.paned.sash_coord(0)[0]
+                self._sash_ratio = min(0.85, max(0.15, sash / self._paned_width))
+            except tk.TclError:
+                pass
+        self._paned_width = width
+        if self._sash_after is not None:
+            try:
+                self.after_cancel(self._sash_after)
+            except tk.TclError:
+                pass
+        self._sash_after = self.after_idle(self._apply_sash)
+
+    def _on_sash_released(self, _event: tk.Event) -> None:
+        try:
+            width = self.paned.winfo_width()
+            if width > 0:
+                sash = self.paned.sash_coord(0)[0]
+                self._sash_ratio = min(0.85, max(0.15, sash / width))
+        except tk.TclError:
+            pass
+
+    def _apply_sash(self) -> None:
+        self._sash_after = None
+        try:
+            if not self.paned.winfo_exists():
+                return
+            width = self.paned.winfo_width()
+            if width <= 0:
+                return
+            position = int(width * self._sash_ratio)
+            position = max(140, min(width - 140, position))
+            self.paned.sash_place(0, position, 0)
+        except tk.TclError:
+            pass
 
     def _make_pane(self, parent: tk.Misc):
         pane = tk.Frame(parent, bg=CARD)
@@ -580,6 +628,10 @@ class DiffDetailPanel(tk.Frame):
         self._generation += 1
         for child in self.body.winfo_children():
             child.destroy()
+        # show_image_pair enables a second column; reset it so single-column
+        # views (text diff, messages) don't leave an empty weighted column.
+        self.body.grid_columnconfigure(0, weight=1)
+        self.body.grid_columnconfigure(1, weight=0)
         self._text_diff = None
         self._images = []
 
@@ -707,30 +759,16 @@ class DiffDetailPanel(tk.Frame):
         open_left: Callable[[], None] | None = None,
         open_right: Callable[[], None] | None = None,
         open_location: Callable[[], None] | None = None,
-    ) -> SideBySideTextDiff | None:
+    ) -> SideBySideTextDiff:
         old_value = old_text or ""
         new_value = new_text or ""
-        if len(old_value) + len(new_value) > ASYNC_TEXT_DIFF_THRESHOLD:
-            self._show_text_diff_async(
-                title,
-                old_value,
-                new_value,
-                old_title=old_title,
-                new_title=new_title,
-                old_meta=old_meta,
-                new_meta=new_meta,
-                meta=meta,
-                open_left=open_left,
-                open_right=open_right,
-                open_location=open_location,
-            )
-            return None
+        rows = text_diff_rows(old_value, new_value)
         return self._display_text_diff(
             title,
             old_value,
             new_value,
-            text_diff_rows(old_value, new_value),
-            None,
+            rows,
+            change_block_starts(rows),
             old_title=old_title,
             new_title=new_title,
             old_meta=old_meta,
@@ -785,68 +823,6 @@ class DiffDetailPanel(tk.Frame):
                 else None
             )
         return widget
-
-    def _show_text_diff_async(
-        self,
-        title: str,
-        old_text: str,
-        new_text: str,
-        *,
-        old_title: str,
-        new_title: str,
-        old_meta: str,
-        new_meta: str,
-        meta: str,
-        open_left: Callable[[], None] | None,
-        open_right: Callable[[], None] | None,
-        open_location: Callable[[], None] | None,
-    ) -> None:
-        lines = old_text.count("\n") + new_text.count("\n") + 2
-        self.show_message(
-            title,
-            f"文件较大（约 {lines} 行），正在后台计算逐行差异，请稍候…\n",
-            meta=meta,
-            open_left=open_left,
-            open_right=open_right,
-            open_location=open_location,
-        )
-        generation = self._generation
-        results: queue.Queue[tuple[list[DiffRow], list[int]]] = queue.Queue()
-
-        def worker() -> None:
-            rows = text_diff_rows(old_text, new_text)
-            results.put((rows, change_block_starts(rows)))
-
-        threading.Thread(target=worker, daemon=True).start()
-
-        def poll() -> None:
-            try:
-                if not self.winfo_exists() or generation != self._generation:
-                    return
-            except tk.TclError:
-                return
-            try:
-                rows, starts = results.get_nowait()
-            except queue.Empty:
-                self.after(30, poll)
-                return
-            self._display_text_diff(
-                title,
-                old_text,
-                new_text,
-                rows,
-                starts,
-                old_title=old_title,
-                new_title=new_title,
-                old_meta=old_meta,
-                new_meta=new_meta,
-                meta=meta,
-                open_left=open_left,
-                open_right=open_right,
-                open_location=open_location,
-            )
-
-        self.after(30, poll)
 
     def show_image_pair(
         self,
@@ -951,6 +927,7 @@ class DirectoryDiffDialog(tk.Toplevel):
         self._rows_by_iid: dict[str, dict[str, Any]] = {}
         self._shown_iid: str | None = None
         self._select_after: str | None = None
+        self._gc_paused = False
         self._current_row: dict[str, Any] | None = None
 
         self.old_var = tk.StringVar(value=initial_old)
@@ -1263,8 +1240,15 @@ class DirectoryDiffDialog(tk.Toplevel):
             except Exception as error:  # noqa: BLE001 - surfaced in the dialog
                 self._queue.put(("error", f"{type(error).__name__}: {error}"))
 
+        pause_cyclic_gc()
+        self._gc_paused = True
         threading.Thread(target=worker, daemon=True).start()
         self.after(80, self._poll_queue)
+
+    def _resume_gc(self) -> None:
+        if self._gc_paused:
+            self._gc_paused = False
+            resume_cyclic_gc()
 
     def _poll_queue(self) -> None:
         if not self.winfo_exists():
@@ -1287,6 +1271,7 @@ class DirectoryDiffDialog(tk.Toplevel):
             self.after(80, self._poll_queue)
 
     def _finish_error(self, message: str) -> None:
+        self._resume_gc()
         self._set_busy(False)
         self.status_var.set("对比失败")
         self._set_empty(
@@ -1300,6 +1285,7 @@ class DirectoryDiffDialog(tk.Toplevel):
         self._finish(report)
 
     def _finish(self, report: dict[str, Any]) -> None:
+        self._resume_gc()
         self._report = report
         self._shown_iid = None
         summary = report.get("summary", {})
