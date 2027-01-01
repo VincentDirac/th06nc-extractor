@@ -510,7 +510,6 @@ class DiffDetailPanel(tk.Frame):
             command=self._open_location,
         )
         self.open_location_button.grid(row=0, column=5, padx=(2, 0))
-
         self.body = tk.Frame(self, bg=CARD)
         self.body.grid(row=2, column=0, sticky="nsew", padx=8, pady=(0, 8))
         self.body.grid_columnconfigure(0, weight=1)
@@ -751,14 +750,11 @@ class DirectoryDiffDialog(tk.Toplevel):
         self.configure(bg=BG)
         screen_width = self.winfo_screenwidth()
         screen_height = self.winfo_screenheight()
-        width = min(1260, max(960, screen_width - 80))
-        height = min(860, max(620, screen_height - 100))
+        width = min(1320, max(960, screen_width - 60))
+        height = min(900, max(620, screen_height - 80))
         self.geometry(f"{width}x{height}")
-        self.minsize(min(960, width), min(620, height))
-        try:
-            self.transient(parent)
-        except tk.TclError:
-            pass
+        self.minsize(min(900, width), min(600, height))
+        self.resizable(True, True)
 
         self.font_family = _pick_font_family(self)
         self.mono_family = _pick_mono_family(self)
@@ -796,6 +792,14 @@ class DirectoryDiffDialog(tk.Toplevel):
             fg=TEXT,
             font=(self.font_family, 13, "bold"),
         ).grid(row=0, column=0, sticky="w")
+        self.collapse_button = ttk.Button(
+            heading,
+            text="收起设置",
+            style="Tool.TButton",
+            command=self._toggle_settings,
+        )
+        self.collapse_button.grid(row=0, column=1, sticky="e")
+        self._settings_collapsed = False
         tk.Label(
             heading,
             text="逐文件比较两个目录（例如两个版本解包 / 解码后的输出）。点击文件即可逐行查看文本差异；图片可预览并用系统默认应用打开。",
@@ -804,10 +808,11 @@ class DirectoryDiffDialog(tk.Toplevel):
             font=(self.font_family, 9),
             justify="left",
             wraplength=1120,
-        ).grid(row=1, column=0, sticky="w", pady=(2, 0))
+        ).grid(row=1, column=0, columnspan=2, sticky="w", pady=(2, 0))
 
-        form = ttk.Frame(outer, style="Card.TFrame", padding=(12, 8))
-        form.grid(row=1, column=0, sticky="ew")
+        self.form_card = ttk.Frame(outer, style="Card.TFrame", padding=(12, 8))
+        self.form_card.grid(row=1, column=0, sticky="ew")
+        form = self.form_card
         form.columnconfigure(1, weight=1)
 
         def add_dir_row(row: int, label: str, var: tk.StringVar, browse) -> None:
@@ -967,6 +972,15 @@ class DirectoryDiffDialog(tk.Toplevel):
             "结果会逐个文件列在左侧，点击 CSV / JSON / 代码可并排逐行查看差异；\n"
             "图片（含 DDS）可预览并用系统默认应用打开。",
         )
+
+    def _toggle_settings(self) -> None:
+        self._settings_collapsed = not self._settings_collapsed
+        if self._settings_collapsed:
+            self.form_card.grid_remove()
+            self.collapse_button.configure(text="展开设置")
+        else:
+            self.form_card.grid()
+            self.collapse_button.configure(text="收起设置")
 
     def _set_empty(self, title: str, body: str) -> None:
         self.empty_state.set_state(title, body)
@@ -1228,7 +1242,10 @@ class DirectoryDiffDialog(tk.Toplevel):
         except Exception as error:  # noqa: BLE001
             messagebox.showerror("无法打开位置", f"{path}\n\n{error}", parent=self)
 
-    def _render_detail(self, row: dict[str, Any]) -> None:
+    def _render_detail(
+        self, row: dict[str, Any], panel: DiffDetailPanel | None = None
+    ) -> None:
+        detail = panel or self.detail
         relative = str(row.get("path", ""))
         status = str(row.get("status", "error"))
         old_path = Path(row["_old_path"]) if row.get("_old_path") else None
@@ -1269,7 +1286,7 @@ class DirectoryDiffDialog(tk.Toplevel):
             if (old_bytes is not None and len(old_bytes) > TEXT_PREVIEW_LIMIT) or (
                 new_bytes is not None and len(new_bytes) > TEXT_PREVIEW_LIMIT
             ):
-                self.detail.show_message(
+                detail.show_message(
                     relative,
                     "文件超过内嵌逐行对比的大小限制（8 MiB）。\n"
                     "可以使用“用默认应用打开”查看，或使用“筛选”只比较需要的文件。",
@@ -1281,7 +1298,7 @@ class DirectoryDiffDialog(tk.Toplevel):
                 return
             old_meta = self._text_side_meta(old_bytes, old_exists)
             new_meta = self._text_side_meta(new_bytes, new_exists)
-            self.detail.show_text_diff(
+            detail.show_text_diff(
                 relative,
                 old_text,
                 new_text,
@@ -1319,7 +1336,7 @@ class DirectoryDiffDialog(tk.Toplevel):
             if old_image is not None or new_image is not None:
                 old_meta = self._image_side_meta(old_image, old_bytes, old_exists, old_error)
                 new_meta = self._image_side_meta(new_image, new_bytes, new_exists, new_error)
-                self.detail.show_image_pair(
+                detail.show_image_pair(
                     relative,
                     old_image,
                     new_image,
@@ -1354,7 +1371,7 @@ class DirectoryDiffDialog(tk.Toplevel):
                 lines.append("内容：完全相同")
             else:
                 lines.append(f"首个不同字节偏移：{offset} (0x{offset:X})")
-        self.detail.show_message(
+        detail.show_message(
             relative,
             "\n".join(lines) + "\n",
             meta=size_meta + " · 二进制或非文本文件",

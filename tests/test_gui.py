@@ -48,6 +48,14 @@ def test_diff_dialog_render_and_save_report(tk_root, synthetic_game, tmp_path):
         assert dialog.empty_card.grid_info() != {}
         assert dialog.result_card.grid_info() == {}
         assert dialog.detail.prev_button.cget("style") == "Tool.TButton"
+        assert all(dialog.wm_resizable())
+        assert not dialog.transient()
+        dialog._toggle_settings()
+        assert dialog.form_card.grid_info() == {}
+        assert dialog.collapse_button.cget("text") == "展开设置"
+        dialog._toggle_settings()
+        assert dialog.form_card.grid_info() != {}
+        assert dialog.collapse_button.cget("text") == "收起设置"
         assert dialog.extract_entry.instate(["disabled"])
         dialog.extract_var.set(True)
         dialog._toggle_extract()
@@ -267,7 +275,13 @@ def test_directory_diff_dialog_line_diff_and_image_preview(tk_root, tmp_path):
     dialog = DirectoryDiffDialog(tk_root, initial_old=str(left), initial_new=str(right))
     assert dialog.empty_card.grid_info() != {}
     assert dialog.result_card.grid_info() == {}
+    assert all(dialog.wm_resizable())
+    assert not dialog.transient()
     try:
+        dialog._toggle_settings()
+        assert dialog.form_card.grid_info() == {}
+        dialog._toggle_settings()
+        assert dialog.form_card.grid_info() != {}
         dialog._render_report(report)
         tk_root.update_idletasks()
         assert dialog.empty_card.grid_info() == {}
@@ -374,4 +388,5 @@ def test_app_opens_directory_diff_dialog(tk_root, tmp_path, monkeypatch):
     app._open_dir_diff_dialog()
     assert len(created) == 1
     assert created[0].old_var.get() == str(tmp_path)
+
 

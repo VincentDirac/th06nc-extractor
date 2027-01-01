@@ -439,14 +439,11 @@ class DiffDialog(tk.Toplevel):
         self.configure(bg=BG)
         screen_width = self.winfo_screenwidth()
         screen_height = self.winfo_screenheight()
-        width = min(1260, max(960, screen_width - 80))
-        height = min(860, max(620, screen_height - 100))
+        width = min(1320, max(960, screen_width - 60))
+        height = min(900, max(620, screen_height - 80))
         self.geometry(f"{width}x{height}")
-        self.minsize(min(960, width), min(620, height))
-        try:
-            self.transient(parent)
-        except tk.TclError:
-            pass
+        self.minsize(min(900, width), min(600, height))
+        self.resizable(True, True)
         self._queue: queue.Queue[tuple[str, Any]] = queue.Queue()
         self._running = False
         self._report: dict[str, Any] | None = None
@@ -492,14 +489,14 @@ class DiffDialog(tk.Toplevel):
         return tkfont.nametofont("TkFixedFont").actual("family")
 
     def _build(self) -> None:
-        outer = ttk.Frame(self, style="Root.TFrame", padding=(14, 10, 14, 12))
+        outer = ttk.Frame(self, style="Root.TFrame", padding=(14, 8, 14, 10))
         outer.pack(fill="both", expand=True)
         outer.columnconfigure(0, weight=1)
-        outer.rowconfigure(4, weight=1)
+        outer.rowconfigure(3, weight=1)
 
         heading = ttk.Frame(outer, style="Root.TFrame")
-        heading.grid(row=0, column=0, sticky="ew", pady=(0, 8))
-        heading.columnconfigure(0, weight=1)
+        heading.grid(row=0, column=0, sticky="ew", pady=(0, 6))
+        heading.columnconfigure(1, weight=1)
         tk.Label(
             heading,
             text="版本对比",
@@ -509,60 +506,101 @@ class DiffDialog(tk.Toplevel):
         ).grid(row=0, column=0, sticky="w")
         tk.Label(
             heading,
-            text="在内存中比较两个游戏版本，不需要完整解包；点击结果中的资源即可看并排逐行差异（本地化自动解码为 JSON，ECL 反汇编），并可只提取新增 / 变化的文件。",
+            text="逐资源比较内容哈希与并排逐行差异；本地化 .msgpack 自动解码为 JSON，ECL 反汇编。",
             bg=BG,
             fg=MUTED,
             font=(self._font_family(), 9),
             justify="left",
-            wraplength=1120,
-        ).grid(row=1, column=0, sticky="w", pady=(2, 0))
+            anchor="w",
+        ).grid(row=0, column=1, sticky="w", padx=(12, 8))
+        self.collapse_button = ttk.Button(
+            heading,
+            text="收起设置",
+            style="Tool.TButton",
+            command=self._toggle_settings,
+        )
+        self.collapse_button.grid(row=0, column=2, sticky="e")
+        self._settings_collapsed = False
 
-        form = ttk.Frame(outer, style="Card.TFrame", padding=(12, 8))
-        form.grid(row=1, column=0, sticky="ew")
+        self.form_card = ttk.Frame(outer, style="Card.TFrame", padding=(12, 6))
+        self.form_card.grid(row=1, column=0, sticky="ew")
+        form = self.form_card
         form.columnconfigure(1, weight=1)
+        form.columnconfigure(4, weight=1)
         self._form_entries = []
 
-        def add_dir_row(row: int, label: str, var: tk.StringVar, browse) -> ttk.Entry:
-            ttk.Label(form, text=label, style="Card.TLabel").grid(
-                row=row, column=0, sticky="w", padx=(0, 10), pady=2
-            )
-            entry = ttk.Entry(form, textvariable=var)
-            entry.grid(row=row, column=1, sticky="ew", pady=2)
-            button = ttk.Button(
-                form, text="浏览…", style="Secondary.TButton", command=browse
-            )
-            button.grid(row=row, column=2, sticky="e", padx=(8, 0), pady=2)
-            self._form_entries.extend([(entry, "entry"), (button, "button")])
-            return entry
+        def add_dir_pair(
+            row: int,
+            left_label: str,
+            left_var: tk.StringVar,
+            left_browse,
+            right_label: str,
+            right_var: tk.StringVar,
+            right_browse,
+        ) -> None:
+            for offset, (label, var, browse) in enumerate(
+                ((left_label, left_var, left_browse), (right_label, right_var, right_browse))
+            ):
+                base = offset * 3
+                ttk.Label(form, text=label, style="Card.TLabel").grid(
+                    row=row,
+                    column=base,
+                    sticky="w",
+                    padx=(0 if offset == 0 else 18, 8),
+                    pady=2,
+                )
+                entry = ttk.Entry(form, textvariable=var)
+                entry.grid(
+                    row=row,
+                    column=base + 1,
+                    sticky="ew",
+                    pady=2,
+                )
+                button = ttk.Button(
+                    form, text="浏览…", style="Secondary.TButton", command=browse
+                )
+                button.grid(
+                    row=row,
+                    column=base + 2,
+                    sticky="e",
+                    padx=(6, 0),
+                    pady=2,
+                )
+                self._form_entries.extend([(entry, "entry"), (button, "button")])
 
-        add_dir_row(0, "旧版本目录", self.old_var, self._browse_old)
-        add_dir_row(1, "新版本目录", self.new_var, self._browse_new)
+        add_dir_pair(
+            0,
+            "旧版本目录",
+            self.old_var,
+            self._browse_old,
+            "新版本目录",
+            self.new_var,
+            self._browse_new,
+        )
 
         ttk.Label(form, text="资源筛选", style="Card.TLabel").grid(
-            row=2, column=0, sticky="w", padx=(0, 10), pady=2
+            row=1, column=0, sticky="w", padx=(0, 8), pady=2
         )
         include_entry = ttk.Entry(form, textvariable=self.include_var)
-        include_entry.grid(row=2, column=1, columnspan=2, sticky="ew", pady=2)
+        include_entry.grid(row=1, column=1, columnspan=2, sticky="ew", pady=2)
         self._form_entries.append((include_entry, "entry"))
         ttk.Label(form, text="资源包", style="Card.TLabel").grid(
-            row=3, column=0, sticky="w", padx=(0, 10), pady=2
+            row=1, column=3, sticky="w", padx=(18, 8), pady=2
         )
         packages_entry = ttk.Entry(form, textvariable=self.packages_var)
-        packages_entry.grid(row=3, column=1, columnspan=2, sticky="ew", pady=2)
+        packages_entry.grid(row=1, column=4, columnspan=2, sticky="ew", pady=2)
         self._form_entries.append((packages_entry, "entry"))
+
         ttk.Label(
             form,
-            text="筛选 / 资源包留空表示全部；筛选支持 *.dds、localization.msgpack、!*.anm 等通配符，例如 frame_tutorial*.dds,replay00_ko.dds",
+            text="留空表示全部；支持 *.dds、localization.msgpack、!*.anm 等通配符，例如 frame_tutorial*.dds,replay00_ko.dds",
             style="Hint.TLabel",
-            wraplength=1000,
+            wraplength=1100,
             justify="left",
-        ).grid(row=4, column=0, columnspan=3, sticky="w", pady=(1, 0))
+        ).grid(row=2, column=0, columnspan=6, sticky="w", pady=(1, 2))
 
-        options = ttk.Frame(outer, style="Card.TFrame", padding=(12, 6))
-        options.grid(row=2, column=0, sticky="ew", pady=(6, 0))
-        options.columnconfigure(1, weight=1)
-        checks = ttk.Frame(options, style="Card.TFrame")
-        checks.grid(row=0, column=0, columnspan=3, sticky="w")
+        checks = ttk.Frame(form, style="Card.TFrame")
+        checks.grid(row=3, column=0, columnspan=6, sticky="w")
         self.meta_check = ttk.Checkbutton(
             checks,
             text="仅元数据（只比名称与大小，最快）",
@@ -577,27 +615,28 @@ class DiffDialog(tk.Toplevel):
             style="Card.TCheckbutton",
             command=self._toggle_extract,
         )
-        self.extract_check.pack(side="left", padx=(18, 0))
+        self.extract_check.pack(side="left", padx=(16, 0))
         self.png_check = ttk.Checkbutton(
             checks,
             text="提取 DDS 时同时转 PNG",
             variable=self.png_var,
             style="Card.TCheckbutton",
         )
-        self.png_check.pack(side="left", padx=(18, 0))
-        self.extract_label = ttk.Label(options, text="提取到", style="Card.TLabel")
-        self.extract_label.grid(
-            row=1, column=0, sticky="w", padx=(0, 10), pady=(6, 0)
+        self.png_check.pack(side="left", padx=(16, 0))
+
+        self.extract_label = ttk.Label(form, text="提取到", style="Card.TLabel")
+        self.extract_label.grid(row=4, column=0, sticky="w", padx=(0, 8), pady=(4, 0))
+        self.extract_entry = ttk.Entry(form, textvariable=self.extract_dir_var)
+        self.extract_entry.grid(
+            row=4, column=1, columnspan=4, sticky="ew", pady=(4, 0)
         )
-        self.extract_entry = ttk.Entry(options, textvariable=self.extract_dir_var)
-        self.extract_entry.grid(row=1, column=1, sticky="ew", pady=(6, 0))
         self.extract_browse = ttk.Button(
-            options,
+            form,
             text="浏览…",
             style="Secondary.TButton",
             command=self._browse_extract,
         )
-        self.extract_browse.grid(row=1, column=2, sticky="e", padx=(8, 0), pady=(6, 0))
+        self.extract_browse.grid(row=4, column=5, sticky="e", padx=(6, 0), pady=(4, 0))
         self._extract_row_widgets = [
             self.extract_label,
             self.extract_entry,
@@ -609,7 +648,7 @@ class DiffDialog(tk.Toplevel):
         self._toggle_extract()
 
         actions = ttk.Frame(outer, style="Root.TFrame")
-        actions.grid(row=3, column=0, sticky="ew", pady=(6, 0))
+        actions.grid(row=2, column=0, sticky="ew", pady=(6, 0))
         actions.columnconfigure(0, weight=1)
         tk.Label(
             actions,
@@ -645,7 +684,7 @@ class DiffDialog(tk.Toplevel):
         self.start_button.grid(row=0, column=3, padx=(8, 0))
 
         self.result_host = tk.Frame(outer, bg=BG)
-        self.result_host.grid(row=4, column=0, sticky="nsew", pady=(6, 0))
+        self.result_host.grid(row=3, column=0, sticky="nsew", pady=(6, 0))
         self.result_host.grid_columnconfigure(0, weight=1)
         self.result_host.grid_rowconfigure(0, weight=1)
 
@@ -741,6 +780,15 @@ class DiffDialog(tk.Toplevel):
             "结果里的 localization.msgpack 会自动解码为规范 JSON 后逐行对比，\n"
             "ECL 会反汇编后逐行对比，贴图可预览并用系统默认应用打开。",
         )
+
+    def _toggle_settings(self) -> None:
+        self._settings_collapsed = not self._settings_collapsed
+        if self._settings_collapsed:
+            self.form_card.grid_remove()
+            self.collapse_button.configure(text="展开设置")
+        else:
+            self.form_card.grid()
+            self.collapse_button.configure(text="收起设置")
 
     def _set_empty(self, title: str, body: str) -> None:
         self.empty_state.set_state(title, body)
@@ -1024,7 +1072,10 @@ class DiffDialog(tk.Toplevel):
             return None, f"无法按文本解码：{label}", label
         return text, f"{label} · {format_byte_size(len(data))}", label
 
-    def _render_detail(self, row: dict[str, Any]) -> None:
+    def _render_detail(
+        self, row: dict[str, Any], panel: DiffDetailPanel | None = None
+    ) -> None:
+        detail = panel or self.detail
         status = str(row.get("status", "error"))
         display = str(row.get("path") or row.get("name") or "")
         name = str(row.get("name") or display)
@@ -1043,7 +1094,7 @@ class DiffDialog(tk.Toplevel):
         )
 
         if row.get("error") and old_data is None and new_data is None:
-            self.detail.show_message(
+            detail.show_message(
                 display,
                 f"读取 / 解码失败：\n{row.get('error')}\n",
                 meta=size_meta,
@@ -1069,7 +1120,7 @@ class DiffDialog(tk.Toplevel):
             if (old_data is not None and len(old_data) > TEXT_PREVIEW_LIMIT) or (
                 new_data is not None and len(new_data) > TEXT_PREVIEW_LIMIT
             ) or len(old_text or "") > 4_000_000 or len(new_text or "") > 4_000_000:
-                self.detail.show_message(
+                detail.show_message(
                     display,
                     "文件超过内嵌逐行对比的大小限制。\n"
                     "可以使用“用默认应用打开左侧 / 右侧”查看，或用筛选条件减少比较范围。",
@@ -1100,7 +1151,7 @@ class DiffDialog(tk.Toplevel):
                 )
             elif suffix == ".ecl":
                 note = "ECL 已用内置反汇编器转换后逐行对比"
-            self.detail.show_text_diff(
+            detail.show_text_diff(
                 display,
                 old_text,
                 new_text,
@@ -1145,7 +1196,7 @@ class DiffDialog(tk.Toplevel):
                         f"{image.width}×{image.height} · {format_byte_size(len(data))}"
                     )
 
-                self.detail.show_image_pair(
+                detail.show_image_pair(
                     display,
                     old_image,
                     new_image,
@@ -1183,7 +1234,7 @@ class DiffDialog(tk.Toplevel):
         if row.get("error"):
             lines.append(f"错误：{row.get('error')}")
         lines.append("\n该资源不是可逐行比较的文本 / 图片，可用“用默认应用打开”查看原始字节。")
-        self.detail.show_message(
+        detail.show_message(
             display,
             "\n".join(lines) + "\n",
             meta=size_meta + " · 二进制资源",
