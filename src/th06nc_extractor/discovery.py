@@ -201,7 +201,7 @@ def discover_game(
     * 新典（TH06NC）：``th06nc.exe`` + ``data/`` 下的 PKGL 资源包；
     * 原典（TH06C）：``th06c.exe`` + 游戏根目录下的 ``th06*.dat`` PKGL 资源包；
     * 原版 / 汉化版 TH06：标准 TH06 DAT（非 PKGL），会被明确标记为不支持，
-      提示改用 ``thunpack`` / ``thtk``，不会误认成原典。
+      提示改用 ``thunpack``（https://github.com/VincentDirac/thunpack）/ ``thtk``，不会误认成原典。
     """
     input_path = Path(path).expanduser()
     if not input_path.exists():
@@ -262,7 +262,7 @@ def discover_game(
         )
         files.warnings.append(
             "检测到标准 TH06 DAT（原版 / 汉化版），不是原典 PKGL；"
-            "请使用 thunpack 或 thtk/thdat 解包"
+            "请使用 thunpack（https://github.com/VincentDirac/thunpack）或 thtk/thdat 解包"
         )
         files.warnings.append(
             "本工具直接处理原典（th06c.exe + 根目录 PKGL 资源包）"
