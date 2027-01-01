@@ -1,0 +1,1500 @@
+"""Tkinter desktop interface for th06nc-extractor."""
+
+from __future__ import annotations
+
+import argparse
+import copy
+import os
+import queue
+import subprocess
+import sys
+import threading
+import traceback
+from datetime import datetime
+from pathlib import Path
+from typing import Any
+
+import tkinter as tk
+from tkinter import filedialog, font as tkfont, messagebox, ttk
+
+from . import __version__
+from .config import AppConfig, default_config_path, load_config, save_config
+from .discovery import discover_game, normalize_game_dir
+from .ecl import resolve_thecl
+from .errors import ConfigError, Th06Error
+from .pipeline import ProgressEvent, run_pipeline, resolve_output_dir
+from .pkgl import read_package
+from .resources import resource_selected
+
+BG = "#f1f5f9"
+CARD = "#ffffff"
+BORDER = "#dbe3ee"
+TEXT = "#0f172a"
+MUTED = "#64748b"
+ACCENT = "#2563eb"
+ACCENT_HOVER = "#1d4ed8"
+HEADER = "#0f172a"
+SUCCESS = "#15803d"
+WARNING = "#b45309"
+DANGER = "#b91c1c"
+
+LAYOUT_LABELS = {
+    "category": "按类型整理（推荐）",
+    "package": "按资源包整理",
+}
+LAYOUT_BY_LABEL = {label: key for key, label in LAYOUT_LABELS.items()}
+
+
+def _pick_font_family(root: tk.Misc) -> str:
+    available = set(tkfont.families(root))
+    if sys.platform == "win32":
+        candidates = ("Microsoft YaHei UI", "Microsoft YaHei", "Segoe UI")
+    elif sys.platform == "darwin":
+        candidates = ("PingFang SC", "Hiragino Sans GB", "Helvetica Neue")
+    else:
+        candidates = ("Noto Sans CJK SC", "WenQuanYi Micro Hei", "DejaVu Sans")
+    for candidate in candidates:
+        if candidate in available:
+            return candidate
+    return tkfont.nametofont("TkDefaultFont").actual("family")
+
+
+def _pick_mono_family(root: tk.Misc) -> str:
+    available = set(tkfont.families(root))
+    for candidate in ("Cascadia Mono", "Consolas", "JetBrains Mono", "DejaVu Sans Mono"):
+        if candidate in available:
+            return candidate
+    return tkfont.nametofont("TkFixedFont").actual("family")
+
+
+def _open_in_file_manager(path: Path) -> None:
+    if sys.platform == "win32":
+        os.startfile(str(path))  # type: ignore[attr-defined]
+    elif sys.platform == "darwin":
+        subprocess.Popen(["open", str(path)])
+    else:
+        subprocess.Popen(["xdg-open", str(path)])
+
+
+class ResourceSelectionDialog(tk.Toplevel):
+    """Modal dialog for package/resource level on-demand extraction."""
+
+    QUICK_FILTERS = [
+        ("ECL 脚本", "*.ecl"),
+        ("贴图", "*.dds"),
+        ("动画", "*.anm"),
+        ("本地化", "*.json,*.msgpack,*.txt"),
+        ("音频", "*.wav,*.opus"),
+        ("脚本", "*.std,*.end"),
+    ]
+
+    def __init__(
+        self,
+        parent: tk.Misc,
+        *,
+        game_dir: str,
+        executable: str,
+        data_dir: str,
+        selected_packages: list[str],
+        initial_patterns: list[str],
+    ) -> None:
+        super().__init__(parent)
+        self.title("按需选择提取内容")
+        self.configure(bg=BG)
+        self.geometry("860x720")
+        self.minsize(760, 620)
+        self.transient(parent)
+        self.result: tuple[list[str], list[str]] | None = None
+        self._package_order: list[str] = []
+        self._resources: dict[str, list[str]] = {}
+        self._selected: set[str] = set()
+        self._load_errors: list[str] = []
+
+        files = discover_game(
+            game_dir,
+            executable=executable,
+            data_subdir=data_dir,
+            package_filter=(),
+        )
+        self._load_packages(files.packages, selected_packages)
+        self._pattern_var = tk.StringVar(value=", ".join(initial_patterns))
+        self._preview_var = tk.StringVar()
+        self._build()
+        self._pattern_var.trace_add("write", lambda *_: self._refresh())
+        self._refresh()
+        self.protocol("WM_DELETE_WINDOW", self._cancel)
+        self.bind("<Escape>", lambda _event: self._cancel())
+
+    def _load_packages(self, packages: list[Path], selected_packages: list[str]) -> None:
+        for dat in packages:
+            try:
+                _raw, _seed, _index_size, records = read_package(dat)
+                names = [str(record["name"]) for record in records]
+            except Exception as error:
+                names = []
+                self._load_errors.append(f"{dat.name}: {error}")
+            self._package_order.append(dat.stem)
+            self._resources[dat.stem] = names
+        if selected_packages:
+            wanted = {name.casefold() for name in selected_packages}
+            self._selected = {
+                package
+                for package in self._package_order
+                if package.casefold() in wanted
+            }
+        else:
+            self._selected = set(self._package_order)
+
+    def _build(self) -> None:
+        outer = ttk.Frame(self, style="Root.TFrame", padding=16)
+        outer.pack(fill="both", expand=True)
+        outer.columnconfigure(0, weight=1)
+        outer.rowconfigure(4, weight=1)
+
+        heading = ttk.Frame(outer, style="Root.TFrame")
+        heading.grid(row=0, column=0, sticky="ew", pady=(0, 10))
+        heading.columnconfigure(0, weight=1)
+        tk.Label(
+            heading,
+            text="按需选择要拆包的资源",
+            bg=BG,
+            fg=TEXT,
+            font=(self._font_family(), 14, "bold"),
+        ).grid(row=0, column=0, sticky="w")
+        hint = "点击资源包切换勾选；不填筛选规则则提取所选包内的全部资源。支持通配符和 !排除，例如：*.ecl、ecldata1.ecl、!*.dds"
+        if self._load_errors:
+            hint += "　读取失败：" + "；".join(self._load_errors)
+        tk.Label(
+            heading,
+            text=hint,
+            bg=BG,
+            fg=DANGER if self._load_errors else MUTED,
+            font=(self._font_family(), 9),
+            justify="left",
+            wraplength=810,
+        ).grid(row=1, column=0, sticky="w", pady=(4, 0))
+
+        tree_frame = ttk.Frame(outer, style="Card.TFrame", padding=8)
+        tree_frame.grid(row=1, column=0, sticky="ew", pady=(0, 8))
+        tree_frame.columnconfigure(0, weight=1)
+        columns = ("pick", "package", "matched", "total")
+        self.tree = ttk.Treeview(
+            tree_frame,
+            columns=columns,
+            show="headings",
+            height=min(8, max(3, len(self._package_order))),
+            selectmode="browse",
+        )
+        self.tree.heading("pick", text="选择")
+        self.tree.heading("package", text="资源包")
+        self.tree.heading("matched", text="筛选匹配")
+        self.tree.heading("total", text="包内资源")
+        self.tree.column("pick", width=56, anchor="center", stretch=False)
+        self.tree.column("package", width=220, anchor="w")
+        self.tree.column("matched", width=100, anchor="center", stretch=False)
+        self.tree.column("total", width=100, anchor="center", stretch=False)
+        self.tree.grid(row=0, column=0, sticky="ew")
+        self.tree.bind("<Button-1>", self._on_tree_click)
+        for package in self._package_order:
+            self.tree.insert("", "end", iid=package, values=("", package, "", ""))
+        buttons = ttk.Frame(tree_frame, style="Card.TFrame")
+        buttons.grid(row=1, column=0, sticky="w", pady=(6, 0))
+        ttk.Button(
+            buttons, text="全选", style="Chip.TButton", command=self._select_all
+        ).pack(side="left")
+        ttk.Button(
+            buttons, text="全不选", style="Chip.TButton", command=self._select_none
+        ).pack(side="left", padx=(6, 0))
+
+        filter_frame = ttk.Frame(outer, style="Root.TFrame")
+        filter_frame.grid(row=2, column=0, sticky="ew", pady=(2, 4))
+        filter_frame.columnconfigure(1, weight=1)
+        tk.Label(
+            filter_frame,
+            text="资源筛选",
+            bg=BG,
+            fg=TEXT,
+            font=(self._font_family(), 10),
+        ).grid(row=0, column=0, sticky="w", padx=(0, 10))
+        ttk.Entry(filter_frame, textvariable=self._pattern_var).grid(
+            row=0, column=1, sticky="ew"
+        )
+        ttk.Button(
+            filter_frame,
+            text="清空",
+            style="Chip.TButton",
+            command=lambda: self._pattern_var.set(""),
+        ).grid(row=0, column=2, padx=(8, 0))
+        quick = ttk.Frame(outer, style="Root.TFrame")
+        quick.grid(row=3, column=0, sticky="w", pady=(0, 6))
+        tk.Label(
+            quick,
+            text="快捷筛选：",
+            bg=BG,
+            fg=MUTED,
+            font=(self._font_family(), 9),
+        ).pack(side="left")
+        for label, pattern in self.QUICK_FILTERS:
+            ttk.Button(
+                quick,
+                text=label,
+                style="Chip.TButton",
+                command=lambda value=pattern: self._pattern_var.set(value),
+            ).pack(side="left", padx=(0, 5))
+
+        preview_card = ttk.Frame(outer, style="Card.TFrame", padding=8)
+        preview_card.grid(row=4, column=0, sticky="nsew")
+        preview_card.columnconfigure(0, weight=1)
+        preview_card.rowconfigure(1, weight=1)
+        ttk.Label(preview_card, textvariable=self._preview_var, style="Hint.TLabel").grid(
+            row=0, column=0, sticky="w", pady=(0, 4)
+        )
+        list_frame = tk.Frame(preview_card, bg=CARD)
+        list_frame.grid(row=1, column=0, sticky="nsew")
+        list_frame.columnconfigure(0, weight=1)
+        list_frame.rowconfigure(0, weight=1)
+        self.preview = tk.Listbox(
+            list_frame,
+            height=8,
+            bg="#f8fafc",
+            fg=TEXT,
+            relief="flat",
+            highlightthickness=1,
+            highlightbackground=BORDER,
+            font=(self._mono_family(), 9),
+            activestyle="none",
+        )
+        self.preview.grid(row=0, column=0, sticky="nsew")
+        preview_scroll = ttk.Scrollbar(
+            list_frame, orient="vertical", command=self.preview.yview
+        )
+        preview_scroll.grid(row=0, column=1, sticky="ns")
+        self.preview.configure(yscrollcommand=preview_scroll.set)
+
+        footer = ttk.Frame(outer, style="Root.TFrame")
+        footer.grid(row=5, column=0, sticky="ew", pady=(10, 0))
+        footer.columnconfigure(0, weight=1)
+        tk.Label(
+            footer,
+            text="确定后会把这些选择保存到本次配置",
+            bg=BG,
+            fg=MUTED,
+            font=(self._font_family(), 9),
+        ).grid(row=0, column=0, sticky="w")
+        ttk.Button(
+            footer, text="取消", style="Secondary.TButton", command=self._cancel
+        ).grid(row=0, column=1, padx=(8, 0))
+        self.confirm_button = ttk.Button(
+            footer, text="确定选择", style="Accent.TButton", command=self._confirm
+        )
+        self.confirm_button.grid(row=0, column=2, padx=(8, 0))
+
+    def _font_family(self) -> str:
+        return tkfont.nametofont("TkDefaultFont").actual("family")
+
+    def _mono_family(self) -> str:
+        return tkfont.nametofont("TkFixedFont").actual("family")
+
+    def _patterns(self) -> list[str]:
+        import re
+
+        return [
+            item.strip()
+            for item in re.split(r"[,;]", self._pattern_var.get())
+            if item.strip()
+        ]
+
+    def _on_tree_click(self, event: tk.Event) -> str:
+        package = self.tree.identify_row(event.y)
+        if package:
+            if package in self._selected:
+                self._selected.remove(package)
+            else:
+                self._selected.add(package)
+            self._refresh()
+        return "break"
+
+    def _select_all(self) -> None:
+        self._selected = set(self._package_order)
+        self._refresh()
+
+    def _select_none(self) -> None:
+        self._selected = set()
+        self._refresh()
+
+    def _refresh(self) -> None:
+        patterns = self._patterns()
+        selected_matches = 0
+        for package in self._package_order:
+            names = self._resources[package]
+            matched = sum(1 for name in names if resource_selected(name, patterns))
+            if package in self._selected:
+                selected_matches += matched
+            self.tree.item(
+                package,
+                values=(
+                    "☑" if package in self._selected else "☐",
+                    package,
+                    str(matched),
+                    str(len(names)),
+                ),
+            )
+        self._preview_var.set(
+            f"已勾选 {len(self._selected)} / {len(self._package_order)} 个资源包，"
+            f"当前将提取 {selected_matches} 个资源（预览最多显示前 300 项）"
+        )
+        self.preview.delete(0, "end")
+        shown = 0
+        limit = 300
+        for package in self._package_order:
+            if package not in self._selected:
+                continue
+            for name in self._resources[package]:
+                if not resource_selected(name, patterns):
+                    continue
+                if shown >= limit:
+                    break
+                self.preview.insert("end", f"[{package}] {name}")
+                shown += 1
+            if shown >= limit:
+                break
+
+    def _confirm(self) -> None:
+        if not self._package_order:
+            messagebox.showwarning(
+                "没有资源包", "当前游戏目录中没有可读取的 PKGL 资源包。", parent=self
+            )
+            return
+        if not self._selected:
+            messagebox.showwarning(
+                "未选择资源包", "请至少勾选一个资源包。", parent=self
+            )
+            return
+        packages = (
+            []
+            if self._selected == set(self._package_order)
+            else [p for p in self._package_order if p in self._selected]
+        )
+        self.result = (packages, self._patterns())
+        self.destroy()
+
+    def _cancel(self) -> None:
+        self.result = None
+        self.destroy()
+
+    def show(self) -> tuple[list[str], list[str]] | None:
+        self.update_idletasks()
+        try:
+            parent = self.master
+            x = parent.winfo_rootx() + max(0, (parent.winfo_width() - 860) // 2)
+            y = parent.winfo_rooty() + max(0, (parent.winfo_height() - 720) // 2)
+            self.geometry(f"+{x}+{y}")
+        except tk.TclError:
+            pass
+        self.grab_set()
+        self.focus_set()
+        self.wait_window(self)
+        return self.result
+
+
+class ExtractorApp:
+    def __init__(
+        self,
+        root: tk.Tk,
+        *,
+        config_path: Path | None = None,
+        game_dir: str | Path | None = None,
+    ) -> None:
+        self.root = root
+        self.config_path = (
+            Path(config_path).expanduser() if config_path else default_config_path()
+        )
+        self.config_error = ""
+        try:
+            self.config = load_config(self.config_path)
+        except ConfigError as error:
+            self.config = AppConfig().validate()
+            self.config_error = str(error)
+        if game_dir:
+            self.config.game_dir = str(game_dir)
+
+        self._queue: queue.Queue[tuple[str, Any]] = queue.Queue()
+        self._worker: threading.Thread | None = None
+        self._cancel_event = threading.Event()
+        self._running = False
+        self._last_output_dir = ""
+        self._status_after: str | None = None
+        self._lockable: list[tuple[tk.Widget, str]] = []
+        self._scope_packages: list[str] = list(self.config.packages)
+        self._scope_patterns: list[str] = list(self.config.include_patterns)
+
+        self.font_family = _pick_font_family(root)
+        self.mono_family = _pick_mono_family(root)
+        self._configure_window()
+        self._configure_styles()
+        self._build_ui()
+        self._load_config()
+        self._refresh_game_status()
+        self._update_output_hint()
+        if self.config_error:
+            self._append_log(f"配置文件读取失败，已使用默认设置：{self.config_error}")
+            self.game_status.configure(
+                text=f"配置文件有误：{self.config_error}", foreground=DANGER
+            )
+        self.root.protocol("WM_DELETE_WINDOW", self._on_close)
+
+    # ------------------------------------------------------------------ styling
+    def _configure_window(self) -> None:
+        self.root.title(f"TH06 New Classic 资源提取器  v{__version__}")
+        screen_width = self.root.winfo_screenwidth()
+        screen_height = self.root.winfo_screenheight()
+        width = min(1080, max(860, screen_width - 120))
+        height = min(940, max(620, screen_height - 160))
+        x = max(0, (screen_width - width) // 2)
+        y = max(0, (screen_height - height) // 3)
+        self.root.geometry(f"{width}x{height}+{x}+{y}")
+        self.root.minsize(min(900, width), min(600, height))
+        self.root.configure(bg=BG)
+        for name in (
+            "TkDefaultFont",
+            "TkTextFont",
+            "TkMenuFont",
+            "TkHeadingFont",
+            "TkCaptionFont",
+            "TkSmallCaptionFont",
+        ):
+            try:
+                tkfont.nametofont(name).configure(family=self.font_family, size=10)
+            except tk.TclError:
+                pass
+
+    def _configure_styles(self) -> None:
+        style = ttk.Style(self.root)
+        try:
+            style.theme_use("clam")
+        except tk.TclError:
+            pass
+        family = self.font_family
+        style.configure("Root.TFrame", background=BG)
+        style.configure("Card.TFrame", background=CARD)
+        style.configure("Card.TLabel", background=CARD, foreground=TEXT)
+        style.configure(
+            "CardTitle.TLabel",
+            background=CARD,
+            foreground=TEXT,
+            font=(family, 11, "bold"),
+        )
+        style.configure(
+            "Hint.TLabel",
+            background=CARD,
+            foreground=MUTED,
+            font=(family, 9),
+        )
+        style.configure(
+            "Card.TCheckbutton",
+            background=CARD,
+            foreground=TEXT,
+            font=(family, 10),
+        )
+        style.map(
+            "Card.TCheckbutton",
+            background=[("active", CARD)],
+            foreground=[("disabled", "#94a3b8")],
+            indicatorcolor=[("selected", ACCENT), ("!selected", "#ffffff")],
+        )
+        style.configure(
+            "Accent.TButton",
+            background=ACCENT,
+            foreground="#ffffff",
+            font=(family, 10, "bold"),
+            padding=(20, 9),
+            borderwidth=0,
+        )
+        style.map(
+            "Accent.TButton",
+            background=[("active", ACCENT_HOVER), ("disabled", "#93c5fd")],
+            foreground=[("disabled", "#f8fafc")],
+        )
+        style.configure(
+            "Secondary.TButton",
+            background="#e2e8f0",
+            foreground=TEXT,
+            font=(family, 10),
+            padding=(14, 9),
+            borderwidth=0,
+        )
+        style.map(
+            "Secondary.TButton",
+            background=[("active", "#cbd5e1"), ("disabled", "#f1f5f9")],
+            foreground=[("disabled", "#94a3b8")],
+        )
+        style.configure(
+            "Chip.TButton",
+            background="#e2e8f0",
+            foreground=TEXT,
+            font=(family, 9),
+            padding=(10, 4),
+            borderwidth=0,
+        )
+        style.map("Chip.TButton", background=[("active", "#cbd5e1")])
+        style.configure(
+            "Stop.TButton",
+            background="#fee2e2",
+            foreground=DANGER,
+            font=(family, 10),
+            padding=(14, 9),
+            borderwidth=0,
+        )
+        style.map(
+            "Stop.TButton",
+            background=[("active", "#fecaca"), ("disabled", "#f8fafc")],
+            foreground=[("disabled", "#fca5a5")],
+        )
+        style.configure(
+            "Tiny.TButton",
+            background=CARD,
+            foreground=MUTED,
+            font=(family, 9),
+            padding=(8, 3),
+            borderwidth=0,
+        )
+        style.map("Tiny.TButton", background=[("active", "#eef2f7")])
+        style.configure(
+            "Custom.Horizontal.TProgressbar",
+            troughcolor="#e2e8f0",
+            background=ACCENT,
+            bordercolor="#e2e8f0",
+            lightcolor=ACCENT,
+            darkcolor=ACCENT,
+            thickness=10,
+        )
+        style.configure(
+            "TEntry",
+            fieldbackground="#ffffff",
+            foreground=TEXT,
+            bordercolor="#cbd5e1",
+            lightcolor="#cbd5e1",
+            darkcolor="#cbd5e1",
+            padding=6,
+        )
+        style.map(
+            "TEntry",
+            bordercolor=[("focus", ACCENT)],
+            lightcolor=[("focus", ACCENT)],
+            darkcolor=[("focus", ACCENT)],
+            fieldbackground=[("disabled", "#f8fafc")],
+        )
+        style.configure("TCombobox", padding=5)
+
+    # --------------------------------------------------------------------- UI
+    def _build_ui(self) -> None:
+        root = self.root
+        root.grid_columnconfigure(0, weight=1)
+        root.grid_rowconfigure(1, weight=1)
+
+        header = tk.Frame(root, bg=HEADER, padx=26, pady=16)
+        header.grid(row=0, column=0, sticky="ew")
+        header.grid_columnconfigure(0, weight=1)
+        tk.Label(
+            header,
+            text="TH06 New Classic 资源提取器",
+            bg=HEADER,
+            fg="#ffffff",
+            font=(self.font_family, 20, "bold"),
+        ).grid(row=0, column=0, sticky="w")
+        tk.Label(
+            header,
+            text="选择游戏目录，一键完成 DAT 解包、MessagePack 解码、ECL 解析、BGM 解密与贴图转换",
+            bg=HEADER,
+            fg="#cbd5e1",
+            font=(self.font_family, 10),
+        ).grid(row=1, column=0, sticky="w", pady=(4, 0))
+        tk.Label(
+            header,
+            text=f"v{__version__}",
+            bg=HEADER,
+            fg="#94a3b8",
+            font=(self.font_family, 10, "bold"),
+        ).grid(row=0, column=1, rowspan=2, sticky="e")
+
+        # The middle section lives in a scrollable canvas so that the full
+        # form remains reachable even on high-DPI displays or short screens.
+        viewport = ttk.Frame(root, style="Root.TFrame")
+        viewport.grid(row=1, column=0, sticky="nsew")
+        viewport.grid_columnconfigure(0, weight=1)
+        viewport.grid_rowconfigure(0, weight=1)
+        self.canvas = tk.Canvas(
+            viewport,
+            bg=BG,
+            highlightthickness=0,
+            borderwidth=0,
+        )
+        self.canvas.grid(row=0, column=0, sticky="nsew")
+        self.scrollbar = ttk.Scrollbar(
+            viewport, orient="vertical", command=self.canvas.yview
+        )
+        self.scrollbar.grid(row=0, column=1, sticky="ns")
+        self.canvas.configure(yscrollcommand=self.scrollbar.set)
+
+        content = ttk.Frame(self.canvas, style="Root.TFrame", padding=(22, 16, 22, 16))
+        self._content_frame = content
+        self._content_window = self.canvas.create_window(
+            (0, 0), window=content, anchor="nw"
+        )
+        content.grid_columnconfigure(0, weight=1)
+        content.bind("<Configure>", self._on_content_configure)
+        self.canvas.bind("<Configure>", self._on_viewport_configure)
+        self.root.bind_all("<MouseWheel>", self._on_mousewheel, add="+")
+
+        self._build_paths_card(content).grid(row=0, column=0, sticky="ew")
+        self._build_options_card(content).grid(
+            row=1, column=0, sticky="ew", pady=(10, 0)
+        )
+        self._build_action_card(content).grid(
+            row=2, column=0, sticky="ew", pady=(10, 0)
+        )
+        self._build_log_card(content).grid(
+            row=3, column=0, sticky="nsew", pady=(10, 0)
+        )
+
+    def _on_content_configure(self, _event: tk.Event | None = None) -> None:
+        bbox = self.canvas.bbox("all")
+        if bbox is not None:
+            self.canvas.configure(scrollregion=bbox)
+
+    def _on_viewport_configure(self, event: tk.Event) -> None:
+        self.canvas.itemconfigure(self._content_window, width=event.width)
+
+    def _on_mousewheel(self, event: tk.Event) -> None:
+        widget = event.widget
+        if isinstance(widget, (tk.Text, tk.Listbox, ttk.Treeview)):
+            return
+        content_height = self._content_frame.winfo_reqheight()
+        if content_height <= self.canvas.winfo_height():
+            return
+        if getattr(event, "num", None) == 4:
+            steps = -1
+        elif getattr(event, "num", None) == 5:
+            steps = 1
+        else:
+            delta = getattr(event, "delta", 0)
+            if not delta:
+                return
+            steps = -1 if delta > 0 else 1
+            if abs(delta) >= 120:
+                steps *= max(1, abs(delta) // 120)
+        self.canvas.yview_scroll(steps, "units")
+
+    def _new_card(self, parent: tk.Misc, title: str) -> tuple[tk.Frame, tk.Frame]:
+        card = tk.Frame(
+            parent,
+            bg=CARD,
+            highlightthickness=1,
+            highlightbackground=BORDER,
+            padx=18,
+            pady=12,
+        )
+        inner = ttk.Frame(card, style="Card.TFrame")
+        inner.pack(fill="both", expand=True)
+        if title:
+            ttk.Label(inner, text=title, style="CardTitle.TLabel").pack(
+                anchor="w", pady=(0, 8)
+            )
+        # The outer frame is pack-managed; grid-managed widgets live in body.
+        body = ttk.Frame(inner, style="Card.TFrame")
+        body.pack(fill="both", expand=True)
+        return card, body
+
+    def _build_paths_card(self, parent: tk.Misc) -> tk.Frame:
+        card, inner = self._new_card(parent, "1  路径")
+        inner.columnconfigure(1, weight=1)
+
+        self.game_var = tk.StringVar()
+        self.output_var = tk.StringVar()
+        self.ffmpeg_var = tk.StringVar()
+        self.thecl_var = tk.StringVar()
+
+        ttk.Label(inner, text="游戏目录", style="Card.TLabel").grid(
+            row=0, column=0, sticky="w", padx=(0, 12)
+        )
+        self.game_entry = ttk.Entry(inner, textvariable=self.game_var)
+        self.game_entry.grid(row=0, column=1, sticky="ew")
+        self.game_browse_btn = ttk.Button(
+            inner, text="浏览…", style="Secondary.TButton", command=self._browse_game
+        )
+        self.game_browse_btn.grid(row=0, column=2, padx=(10, 0))
+        self.game_status = tk.Label(
+            inner,
+            text="",
+            bg=CARD,
+            fg=MUTED,
+            font=(self.font_family, 9),
+            anchor="w",
+            justify="left",
+        )
+        self.game_status.grid(row=1, column=1, columnspan=2, sticky="w", pady=(4, 8))
+
+        ttk.Label(inner, text="输出目录", style="Card.TLabel").grid(
+            row=2, column=0, sticky="w", padx=(0, 12)
+        )
+        self.output_entry = ttk.Entry(inner, textvariable=self.output_var)
+        self.output_entry.grid(row=2, column=1, sticky="ew")
+        self.output_browse_btn = ttk.Button(
+            inner, text="浏览…", style="Secondary.TButton", command=self._browse_output
+        )
+        self.output_browse_btn.grid(row=2, column=2, padx=(10, 0))
+        self.output_hint = ttk.Label(inner, text="", style="Hint.TLabel")
+        self.output_hint.grid(
+            row=3, column=1, columnspan=2, sticky="w", pady=(4, 0)
+        )
+
+        self._lockable.extend(
+            [
+                (self.game_entry, "entry"),
+                (self.output_entry, "entry"),
+                (self.game_browse_btn, "button"),
+                (self.output_browse_btn, "button"),
+            ]
+        )
+        self.game_var.trace_add("write", self._on_game_changed)
+        return card
+
+    def _build_options_card(self, parent: tk.Misc) -> tk.Frame:
+        card, inner = self._new_card(parent, "2  处理选项")
+        inner.columnconfigure(0, weight=1)
+
+        self.var_extract = tk.BooleanVar()
+        self.var_exe = tk.BooleanVar()
+        self.var_msgpack = tk.BooleanVar()
+        self.var_localization = tk.BooleanVar()
+        self.var_parse_ecl = tk.BooleanVar()
+        self.var_use_thecl = tk.BooleanVar()
+        self.var_bgm = tk.BooleanVar()
+        self.var_textures = tk.BooleanVar()
+        self.var_skip_existing = tk.BooleanVar()
+        self.var_clean = tk.BooleanVar()
+
+        scope = ttk.Frame(inner, style="Card.TFrame")
+        scope.grid(row=0, column=0, sticky="ew", pady=(0, 8))
+        scope.columnconfigure(1, weight=1)
+        ttk.Label(scope, text="提取范围", style="Card.TLabel").grid(
+            row=0, column=0, sticky="w", padx=(0, 12)
+        )
+        self.scope_status = tk.Label(
+            scope,
+            text="",
+            bg=CARD,
+            fg=MUTED,
+            font=(self.font_family, 9),
+            anchor="w",
+        )
+        self.scope_status.grid(row=0, column=1, sticky="w")
+        self.scope_reset_btn = ttk.Button(
+            scope, text="全部内容", style="Tiny.TButton", command=self._reset_scope
+        )
+        self.scope_reset_btn.grid(row=0, column=2, padx=(8, 0))
+        self.scope_select_btn = ttk.Button(
+            scope,
+            text="按需选择…",
+            style="Secondary.TButton",
+            command=self._open_scope_dialog,
+        )
+        self.scope_select_btn.grid(row=0, column=3, padx=(8, 0))
+        self._lockable.extend(
+            [(self.scope_reset_btn, "button"), (self.scope_select_btn, "button")]
+        )
+
+        checks = ttk.Frame(inner, style="Card.TFrame")
+        checks.grid(row=1, column=0, sticky="ew")
+        checks.columnconfigure(0, weight=1)
+        checks.columnconfigure(1, weight=1)
+        options = [
+            (self.var_extract, "解包 DAT 资源包"),
+            (self.var_exe, "提取 EXE 资源清单"),
+            (self.var_msgpack, "解码 MessagePack"),
+            (self.var_localization, "生成本地化对照表"),
+            (self.var_parse_ecl, "解析 ECL 脚本（反汇编 + JSON）"),
+            (self.var_use_thecl, "调用 thecl.exe 生成参考输出"),
+            (self.var_bgm, "解密 BGM（.opus 转可播放 .ogg）"),
+            (self.var_textures, "DDS 贴图转换为 PNG"),
+            (self.var_skip_existing, "跳过已存在的 PNG"),
+            (self.var_clean, "运行前清空输出目录（本工具创建的）"),
+        ]
+        self._checkbuttons: list[ttk.Checkbutton] = []
+        for index, (variable, label) in enumerate(options):
+            widget = ttk.Checkbutton(
+                checks,
+                text=label,
+                variable=variable,
+                style="Card.TCheckbutton",
+            )
+            widget.grid(
+                row=index // 2,
+                column=index % 2,
+                sticky="w",
+                padx=(0, 18),
+                pady=(0, 3),
+            )
+            self._checkbuttons.append(widget)
+            self._lockable.append((widget, "check"))
+
+        form = ttk.Frame(inner, style="Card.TFrame")
+        form.grid(row=2, column=0, sticky="ew", pady=(8, 0))
+        form.columnconfigure(1, weight=1)
+        form.columnconfigure(3, weight=1)
+
+        ttk.Label(form, text="资源布局", style="Card.TLabel").grid(
+            row=0, column=0, sticky="w", padx=(0, 10)
+        )
+        self.layout_var = tk.StringVar()
+        self.layout_combo = ttk.Combobox(
+            form,
+            textvariable=self.layout_var,
+            values=list(LAYOUT_LABELS.values()),
+            state="readonly",
+            width=21,
+        )
+        self.layout_combo.grid(row=0, column=1, sticky="w")
+        self._lockable.append((self.layout_combo, "combo"))
+
+        ttk.Label(form, text="FFmpeg", style="Card.TLabel").grid(
+            row=0, column=2, sticky="e", padx=(16, 8)
+        )
+        self.ffmpeg_entry = ttk.Entry(form, textvariable=self.ffmpeg_var)
+        self.ffmpeg_entry.grid(row=0, column=3, sticky="ew")
+        self.ffmpeg_browse_btn = ttk.Button(
+            form,
+            text="选择…",
+            style="Secondary.TButton",
+            command=self._browse_ffmpeg,
+        )
+        self.ffmpeg_browse_btn.grid(row=0, column=4, padx=(8, 0))
+        self._lockable.extend(
+            [(self.ffmpeg_entry, "entry"), (self.ffmpeg_browse_btn, "button")]
+        )
+
+        ttk.Label(form, text="thecl.exe", style="Card.TLabel").grid(
+            row=1, column=0, sticky="w", padx=(0, 10), pady=(6, 0)
+        )
+        self.thecl_entry = ttk.Entry(form, textvariable=self.thecl_var)
+        self.thecl_entry.grid(
+            row=1, column=1, columnspan=3, sticky="ew", pady=(6, 0)
+        )
+        self.thecl_browse_btn = ttk.Button(
+            form,
+            text="选择…",
+            style="Secondary.TButton",
+            command=self._browse_thecl,
+        )
+        self.thecl_browse_btn.grid(row=1, column=4, padx=(8, 0), pady=(6, 0))
+        self._lockable.extend(
+            [(self.thecl_entry, "entry"), (self.thecl_browse_btn, "button")]
+        )
+        ttk.Label(
+            form,
+            text="外部工具留空自动检测（随包 thecl / PATH / THECL_PATH / FFMPEG_BINARY）；thecl 只面向原版红魔乡，NC 扩展指令以内置 ECL 解析为准。",
+            style="Hint.TLabel",
+        ).grid(row=2, column=0, columnspan=5, sticky="w", pady=(5, 0))
+        return card
+
+    def _build_action_card(self, parent: tk.Misc) -> tk.Frame:
+        card, inner = self._new_card(parent, "")
+        inner.columnconfigure(0, weight=1)
+
+        top = ttk.Frame(inner, style="Card.TFrame")
+        top.grid(row=0, column=0, sticky="ew")
+        top.columnconfigure(0, weight=1)
+        self.progress_status = ttk.Label(
+            top, text="就绪，请选择游戏目录后开始", style="Card.TLabel"
+        )
+        self.progress_status.grid(row=0, column=0, sticky="w")
+        self.progress_percent = ttk.Label(top, text="0%", style="Card.TLabel")
+        self.progress_percent.grid(row=0, column=1, sticky="e")
+
+        self.progress = ttk.Progressbar(
+            inner,
+            style="Custom.Horizontal.TProgressbar",
+            mode="determinate",
+            maximum=100,
+            value=0,
+        )
+        self.progress.grid(row=1, column=0, sticky="ew", pady=(6, 10))
+
+        buttons = ttk.Frame(inner, style="Card.TFrame")
+        buttons.grid(row=2, column=0, sticky="ew")
+        self.start_button = ttk.Button(
+            buttons, text="开始处理", style="Accent.TButton", command=self._start
+        )
+        self.start_button.pack(side="left")
+        self.stop_button = ttk.Button(
+            buttons, text="停止", style="Stop.TButton", command=self._stop
+        )
+        self.stop_button.pack(side="left", padx=(10, 0))
+        self.stop_button.state(["disabled"])
+        self.open_button = ttk.Button(
+            buttons,
+            text="打开输出目录",
+            style="Secondary.TButton",
+            command=self._open_output,
+        )
+        self.open_button.pack(side="left", padx=(10, 0))
+        ttk.Label(
+            buttons,
+            text="设置会在开始处理或关闭窗口时自动保存",
+            style="Hint.TLabel",
+        ).pack(side="right")
+        return card
+
+    def _build_log_card(self, parent: tk.Misc) -> tk.Frame:
+        card, inner = self._new_card(parent, "")
+        inner.columnconfigure(0, weight=1)
+        inner.rowconfigure(1, weight=1)
+
+        head = ttk.Frame(inner, style="Card.TFrame")
+        head.grid(row=0, column=0, sticky="ew", pady=(0, 6))
+        head.columnconfigure(0, weight=1)
+        ttk.Label(head, text="运行日志", style="CardTitle.TLabel").grid(
+            row=0, column=0, sticky="w"
+        )
+        ttk.Button(
+            head, text="清空日志", style="Tiny.TButton", command=self._clear_log
+        ).grid(row=0, column=1, sticky="e")
+
+        log_body = tk.Frame(inner, bg="#0f172a")
+        log_body.grid(row=1, column=0, sticky="nsew")
+        log_body.columnconfigure(0, weight=1)
+        log_body.rowconfigure(0, weight=1)
+        self.log_text = tk.Text(
+            log_body,
+            height=8,
+            wrap="word",
+            bg="#0f172a",
+            fg="#dbeafe",
+            insertbackground="#ffffff",
+            selectbackground="#1e40af",
+            relief="flat",
+            borderwidth=0,
+            padx=12,
+            pady=10,
+            font=(self.mono_family, 9),
+            state="disabled",
+        )
+        self.log_text.grid(row=0, column=0, sticky="nsew")
+        scrollbar = ttk.Scrollbar(
+            log_body, orient="vertical", command=self.log_text.yview
+        )
+        scrollbar.grid(row=0, column=1, sticky="ns")
+        self.log_text.configure(yscrollcommand=scrollbar.set)
+
+        ttk.Label(
+            inner,
+            text=f"配置文件：{self.config_path}",
+            style="Hint.TLabel",
+        ).grid(row=2, column=0, sticky="w", pady=(6, 0))
+        return card
+
+    # --------------------------------------------------------------- config/ui
+    def _load_config(self) -> None:
+        config = self.config
+        self.game_var.set(config.game_dir)
+        self.output_var.set(config.output_dir)
+        self.layout_var.set(LAYOUT_LABELS.get(config.layout, LAYOUT_LABELS["category"]))
+        self.ffmpeg_var.set(config.ffmpeg_path)
+        self.thecl_var.set(config.thecl_path)
+        self.var_extract.set(config.extract_packages)
+        self.var_exe.set(config.collect_exe_resources)
+        self.var_msgpack.set(config.decode_msgpack)
+        self.var_localization.set(config.localization_tables)
+        self.var_parse_ecl.set(config.parse_ecl)
+        self.var_use_thecl.set(config.use_thecl)
+        self.var_bgm.set(config.convert_bgm)
+        self.var_textures.set(config.convert_textures)
+        self.var_skip_existing.set(config.skip_existing_textures)
+        self.var_clean.set(config.clean_output)
+        self._update_scope_status()
+
+    def _collect_config(self) -> AppConfig:
+        config = copy.deepcopy(self.config)
+        config.game_dir = self.game_var.get().strip()
+        config.output_dir = self.output_var.get().strip()
+        config.layout = LAYOUT_BY_LABEL.get(self.layout_var.get(), "category")
+        config.ffmpeg_path = self.ffmpeg_var.get().strip()
+        config.thecl_path = self.thecl_var.get().strip()
+        config.packages = list(self._scope_packages)
+        config.include_patterns = list(self._scope_patterns)
+        config.extract_packages = bool(self.var_extract.get())
+        config.collect_exe_resources = bool(self.var_exe.get())
+        config.decode_msgpack = bool(self.var_msgpack.get())
+        config.localization_tables = bool(self.var_localization.get())
+        config.parse_ecl = bool(self.var_parse_ecl.get())
+        config.use_thecl = bool(self.var_use_thecl.get())
+        config.convert_bgm = bool(self.var_bgm.get())
+        config.convert_textures = bool(self.var_textures.get())
+        config.skip_existing_textures = bool(self.var_skip_existing.get())
+        config.clean_output = bool(self.var_clean.get())
+        return config.validate()
+
+    def _save_current_config_silently(self) -> None:
+        try:
+            save_config(self._collect_config(), self.config_path)
+        except Exception:
+            pass
+
+    # ------------------------------------------------------------------ events
+    def _on_game_changed(self, *_args: object) -> None:
+        self._update_output_hint()
+        if self._status_after is not None:
+            try:
+                self.root.after_cancel(self._status_after)
+            except tk.TclError:
+                pass
+        self._status_after = self.root.after(250, self._refresh_game_status)
+
+    def _refresh_game_status(self) -> None:
+        self._status_after = None
+        raw = self.game_var.get().strip()
+        if not raw:
+            self.game_status.configure(
+                text="请选择包含 th06nc.exe 与 data 文件夹的游戏目录", foreground=MUTED
+            )
+            return
+        files = discover_game(
+            raw,
+            executable=self.config.executable,
+            data_subdir=self.config.data_dir,
+            package_filter=self.config.packages,
+        )
+        if not files.game_dir.is_dir():
+            self.game_status.configure(
+                text=f"找不到游戏目录：{files.game_dir}", foreground=DANGER
+            )
+        elif files.packages and files.exe_path:
+            self.game_status.configure(
+                text=(
+                    f"已找到 {files.exe_path.name} 与 {len(files.packages)} 个 PKGL 资源包："
+                    + "、".join(package.stem for package in files.packages)
+                ),
+                foreground=SUCCESS,
+            )
+        elif files.packages:
+            self.game_status.configure(
+                text=(
+                    f"已找到 {len(files.packages)} 个资源包，但未找到 {self.config.executable}；"
+                    "可关闭“提取 EXE 资源清单”后继续"
+                ),
+                foreground=WARNING,
+            )
+        else:
+            message = "；".join(files.warnings) or "未找到可处理的游戏资源"
+            self.game_status.configure(text=message, foreground=DANGER)
+
+    def _update_output_hint(self) -> None:
+        if self.output_var.get().strip():
+            self.output_hint.configure(
+                text="将直接写入该目录；建议选择空目录或由本工具创建的目录。"
+            )
+            return
+        raw = self.game_var.get().strip()
+        if raw:
+            try:
+                normalized = normalize_game_dir(raw, self.config.data_dir)
+                default = normalized.parent / f"{normalized.name}-extracted"
+                self.output_hint.configure(text=f"留空将输出到游戏目录旁：{default}")
+                return
+            except OSError:
+                pass
+        self.output_hint.configure(text="留空将输出到游戏目录旁的 <游戏目录名>-extracted")
+
+    def _browse_game(self) -> None:
+        initial = self.game_var.get().strip()
+        initial_dir = str(Path(initial).parent) if initial and Path(initial).parent.exists() else str(Path.home())
+        selected = filedialog.askdirectory(
+            parent=self.root, title="选择游戏目录（包含 th06nc.exe 与 data）", initialdir=initial_dir
+        )
+        if selected:
+            self.game_var.set(str(Path(selected)))
+            self._refresh_game_status()
+
+    def _browse_output(self) -> None:
+        current = self.output_var.get().strip()
+        if current:
+            initial = current if Path(current).exists() else str(Path(current).parent)
+        else:
+            raw = self.game_var.get().strip()
+            if raw:
+                normalized = normalize_game_dir(raw, self.config.data_dir)
+                initial = str(normalized.parent)
+            else:
+                initial = str(Path.home())
+        selected = filedialog.askdirectory(
+            parent=self.root, title="选择输出目录", initialdir=initial, mustexist=False
+        )
+        if selected:
+            self.output_var.set(str(Path(selected)))
+            self._update_output_hint()
+
+    def _browse_ffmpeg(self) -> None:
+        selected = filedialog.askopenfilename(
+            parent=self.root,
+            title="选择 ffmpeg 可执行文件",
+            filetypes=[("FFmpeg", "ffmpeg*.exe"), ("可执行文件", "*.exe"), ("所有文件", "*.*")],
+        )
+        if selected:
+            self.ffmpeg_var.set(str(Path(selected)))
+
+    def _browse_thecl(self) -> None:
+        selected = filedialog.askopenfilename(
+            parent=self.root,
+            title="选择 thecl 可执行文件",
+            filetypes=[("thecl", "thecl*.exe"), ("可执行文件", "*.exe"), ("所有文件", "*.*")],
+        )
+        if selected:
+            self.thecl_var.set(str(Path(selected)))
+
+    # ------------------------------------------------------------------ scope
+    def _update_scope_status(self) -> None:
+        parts: list[str] = []
+        if self._scope_packages:
+            parts.append(f"{len(self._scope_packages)} 个资源包（{'、'.join(self._scope_packages)}）")
+        else:
+            parts.append("全部资源包")
+        if self._scope_patterns:
+            parts.append("资源筛选：" + ", ".join(self._scope_patterns))
+        else:
+            parts.append("全部资源")
+        custom = bool(self._scope_packages or self._scope_patterns)
+        prefix = "按需提取" if custom else "全部内容"
+        self.scope_status.configure(
+            text=f"{prefix} · {'；'.join(parts)}",
+            fg=ACCENT if custom else MUTED,
+        )
+
+    def _reset_scope(self) -> None:
+        self._scope_packages = []
+        self._scope_patterns = []
+        self._update_scope_status()
+
+    def _open_scope_dialog(self) -> None:
+        raw = self.game_var.get().strip()
+        if not raw or not normalize_game_dir(raw, self.config.data_dir).is_dir():
+            messagebox.showwarning(
+                "请先选择游戏目录",
+                "需要先选择有效的游戏目录，才能读取资源包中的资源列表。",
+                parent=self.root,
+            )
+            return
+        dialog = ResourceSelectionDialog(
+            self.root,
+            game_dir=raw,
+            executable=self.config.executable,
+            data_dir=self.config.data_dir,
+            selected_packages=self._scope_packages,
+            initial_patterns=self._scope_patterns,
+        )
+        result = dialog.show()
+        if result is not None:
+            self._scope_packages, self._scope_patterns = result
+            self._update_scope_status()
+
+    # ------------------------------------------------------------------- log
+    def _append_log(self, message: str) -> None:
+        stamp = datetime.now().strftime("%H:%M:%S")
+        lines = str(message).splitlines() or [""]
+        text = f"[{stamp}] {lines[0]}\n" + "".join(f"           {line}\n" for line in lines[1:])
+        self.log_text.configure(state="normal")
+        self.log_text.insert("end", text)
+        self.log_text.see("end")
+        self.log_text.configure(state="disabled")
+
+    def _clear_log(self) -> None:
+        self.log_text.configure(state="normal")
+        self.log_text.delete("1.0", "end")
+        self.log_text.configure(state="disabled")
+
+    # ---------------------------------------------------------------- running
+    def _set_busy(self, busy: bool) -> None:
+        for widget, kind in self._lockable:
+            if busy:
+                widget.state(["disabled"])  # type: ignore[attr-defined]
+            elif kind == "combo":
+                widget.state(["!disabled", "readonly"])  # type: ignore[attr-defined]
+            else:
+                widget.state(["!disabled"])  # type: ignore[attr-defined]
+        self.start_button.state(["disabled"] if busy else ["!disabled"])
+        self.stop_button.state(["!disabled"] if busy else ["disabled"])
+
+    def _set_progress(self, fraction: float, status: str | None = None) -> None:
+        percent = max(0.0, min(1.0, fraction)) * 100
+        self.progress.configure(value=percent)
+        self.progress_percent.configure(text=f"{percent:.0f}%")
+        if status is not None:
+            self.progress_status.configure(text=status)
+
+    def _start(self) -> None:
+        if self._running:
+            return
+        try:
+            config = self._collect_config()
+        except ConfigError as error:
+            messagebox.showerror("配置有误", str(error), parent=self.root)
+            return
+        if not config.game_dir:
+            messagebox.showwarning("缺少游戏目录", "请先选择游戏目录。", parent=self.root)
+            return
+        files = discover_game(
+            config.game_dir,
+            executable=config.executable,
+            data_subdir=config.data_dir,
+            package_filter=config.packages,
+        )
+        if not files.game_dir.is_dir():
+            messagebox.showerror("游戏目录无效", f"找不到游戏目录：\n{files.game_dir}", parent=self.root)
+            return
+        if config.extract_packages and not files.packages:
+            messagebox.showerror(
+                "未找到资源包",
+                "数据目录中没有可解包的 PKGL 资源包：\n" + "\n".join(files.warnings),
+                parent=self.root,
+            )
+            return
+        if config.collect_exe_resources and files.exe_path is None:
+            messagebox.showerror(
+                "未找到可执行文件",
+                f"未在游戏目录中找到 {config.executable}。\n"
+                "请确认选择的是游戏根目录，或在配置中修改 executable，"
+                "或关闭“提取 EXE 资源清单”。",
+                parent=self.root,
+            )
+            return
+        if config.clean_output:
+            output_dir = resolve_output_dir(config, files.game_dir)
+            confirmed = messagebox.askyesno(
+                "确认清空输出目录",
+                f"开始前将清空以下目录的全部内容：\n\n{output_dir}\n\n"
+                "仅当该目录由本工具创建时才允许清空。是否继续？",
+                icon="warning",
+                default=messagebox.NO,
+                parent=self.root,
+            )
+            if not confirmed:
+                return
+        try:
+            save_config(config, self.config_path)
+            self.config = config
+        except ConfigError as error:
+            messagebox.showerror("配置有误", str(error), parent=self.root)
+            return
+
+        self._clear_log()
+        self._append_log(f"开始处理：{files.game_dir}")
+        self._cancel_event.clear()
+        self._running = True
+        self._set_busy(True)
+        self._set_progress(0.0, "正在准备…")
+        self._last_output_dir = str(resolve_output_dir(config, files.game_dir))
+        self._worker = threading.Thread(
+            target=self._worker_main, args=(config,), daemon=True
+        )
+        self._worker.start()
+        self.root.after(60, self._poll_queue)
+
+    def _worker_main(self, config: AppConfig) -> None:
+        def on_progress(event: ProgressEvent) -> None:
+            self._queue.put(("progress", event))
+
+        try:
+            summary = run_pipeline(
+                config,
+                progress=on_progress,
+                cancel_event=self._cancel_event,
+            )
+            self._queue.put(("done", summary))
+        except Exception as error:  # includes cancellation
+            from .errors import PipelineCancelled
+
+            if isinstance(error, PipelineCancelled):
+                self._queue.put(("cancelled", None))
+            else:
+                self._queue.put(
+                    ("error", (f"{type(error).__name__}: {error}", traceback.format_exc()))
+                )
+
+    def _stop(self) -> None:
+        if self._running:
+            self._cancel_event.set()
+            self.stop_button.state(["disabled"])
+            self.progress_status.configure(text="正在停止，等待当前文件完成…")
+            self._append_log("已请求停止，等待当前操作结束…")
+
+    def _poll_queue(self) -> None:
+        handled_done = False
+        processed = 0
+        while processed < 300:
+            try:
+                kind, payload = self._queue.get_nowait()
+            except queue.Empty:
+                break
+            processed += 1
+            if kind == "progress":
+                event: ProgressEvent = payload
+                self._set_progress(event.fraction, event.message)
+                if event.log:
+                    self._append_log(event.message)
+            elif kind == "done":
+                self._on_done(payload)
+                handled_done = True
+            elif kind == "cancelled":
+                self._on_cancelled()
+                handled_done = True
+            elif kind == "error":
+                self._on_error(payload[0], payload[1])
+                handled_done = True
+        if self._running and not handled_done:
+            self.root.after(60, self._poll_queue)
+
+    def _on_done(self, summary: dict[str, Any]) -> None:
+        self._running = False
+        self._set_busy(False)
+        issues = list(summary.get("issues", []))
+        warnings = list(summary.get("warnings", []))
+        output_dir = str(summary.get("output_dir", ""))
+        self._last_output_dir = output_dir
+        if summary.get("status") == "ok":
+            self._set_progress(1.0, "全部完成")
+            steps = summary.get("steps", {})
+            audio = steps.get("audio", {})
+            textures = steps.get("textures", {})
+            packages = steps.get("packages", [])
+            self._append_log(
+                "处理完成："
+                f"资源包 {len(packages)} 个，"
+                f"BGM 成功 {audio.get('converted', 0)} / 跳过 {audio.get('skipped', 0)}，"
+                f"PNG 成功 {textures.get('converted', 0)} / 跳过 {textures.get('skipped', 0)}，"
+                f"输出目录 {output_dir}"
+            )
+            messagebox.showinfo(
+                "处理完成",
+                f"全部步骤已完成，完整性校验通过。\n\n输出目录：\n{output_dir}",
+                parent=self.root,
+            )
+        else:
+            self._set_progress(1.0, f"完成，但有 {len(issues)} 个问题")
+            for issue in issues:
+                self._append_log(f"问题：{issue}")
+            for warning in warnings:
+                self._append_log(f"提示：{warning}")
+            self._append_log(f"处理完成，但存在问题；详见：{Path(output_dir) / 'reports' / 'audit.json'}")
+            preview = "\n".join(f"• {item}" for item in issues[:6])
+            if len(issues) > 6:
+                preview += f"\n… 另有 {len(issues) - 6} 项"
+            messagebox.showwarning(
+                "处理完成（存在问题）",
+                f"资源已尽量处理，但发现 {len(issues)} 个问题：\n\n{preview}\n\n"
+                f"详细报告：\n{Path(output_dir) / 'reports' / 'audit.json'}",
+                parent=self.root,
+            )
+
+    def _on_cancelled(self) -> None:
+        self._running = False
+        self._set_busy(False)
+        self._append_log("已取消。已生成的部分文件会保留，重新运行时默认跳过已有 PNG。")
+        self.progress_status.configure(text="已取消")
+
+    def _on_error(self, message: str, detail: str) -> None:
+        self._running = False
+        self._set_busy(False)
+        self._append_log(f"处理失败：{message}")
+        self._append_log(detail)
+        self.progress_status.configure(text="处理失败")
+        messagebox.showerror(
+            "处理失败",
+            f"{message}\n\n详细信息已写入运行日志。",
+            parent=self.root,
+        )
+
+    def _open_output(self) -> None:
+        target: Path | None = None
+        raw = self.output_var.get().strip()
+        if raw:
+            target = Path(raw).expanduser()
+        elif self._last_output_dir:
+            target = Path(self._last_output_dir)
+        elif self.game_var.get().strip():
+            try:
+                config = self._collect_config()
+                target = resolve_output_dir(
+                    config, normalize_game_dir(config.game_dir, config.data_dir)
+                )
+            except Exception:
+                target = None
+        if target is None or not target.exists():
+            messagebox.showinfo(
+                "输出目录尚未生成",
+                "输出目录尚不存在，请先点击“开始处理”。",
+                parent=self.root,
+            )
+            return
+        try:
+            _open_in_file_manager(target)
+        except Exception as error:
+            messagebox.showerror("无法打开目录", str(error), parent=self.root)
+
+    def _on_close(self) -> None:
+        if self._running:
+            confirmed = messagebox.askyesno(
+                "任务正在运行",
+                "资源处理仍在进行。确定要停止并退出吗？",
+                icon="warning",
+                default=messagebox.NO,
+                parent=self.root,
+            )
+            if not confirmed:
+                return
+            self._cancel_event.set()
+        self._save_current_config_silently()
+        self.root.destroy()
+
+
+def launch_gui(
+    *,
+    config_path: Path | str | None = None,
+    game_dir: str | Path | None = None,
+    smoke_test: bool = False,
+) -> int:
+    if sys.platform == "win32":
+        try:
+            import ctypes
+
+            ctypes.windll.shcore.SetProcessDpiAwareness(1)  # type: ignore[attr-defined]
+        except Exception:
+            pass
+    try:
+        root = tk.Tk()
+    except tk.TclError as error:
+        print(f"无法启动图形界面：{error}", file=sys.stderr)
+        return 1
+    app = ExtractorApp(root, config_path=Path(config_path) if config_path else None, game_dir=game_dir)
+    if smoke_test:
+        root.update_idletasks()
+        root.update()
+        root.destroy()
+        return 0
+    root.mainloop()
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        prog="TH06NC-Extractor", description="TH06 New Classic 资源提取器图形界面"
+    )
+    parser.add_argument("--config", type=Path, help="TOML 配置文件路径")
+    parser.add_argument("--game", type=Path, help="启动时预填游戏目录")
+    parser.add_argument("--smoke-test", action="store_true", help=argparse.SUPPRESS)
+    args = parser.parse_args(argv)
+    return launch_gui(
+        config_path=args.config, game_dir=args.game, smoke_test=args.smoke_test
+    )
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

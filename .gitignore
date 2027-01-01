@@ -5,6 +5,8 @@ build/
 dist/
 wheels/
 *.egg-info
+.pytest_cache/
+.ruff_cache/
 
 # Virtual environments
 .venv
@@ -13,10 +15,15 @@ wheels/
 *.exe
 steam_settings/
 data/
+manual/
 replay/
 extracted/
 extracted-organized/
 extracted-png/
+textures-png/
+audio-ogg/
+*-extracted/
+decoded/
 *.dll
 *.bak
 *.png
@@ -25,3 +32,10 @@ extracted-png/
 *.vdf
 *.env
 *.cfg
+
+# 随包附带的 thecl 二进制与许可证（来自 thtk，BSD-2-Clause）
+!src/th06nc_extractor/vendor/thtk/thecl.exe
+!src/th06nc_extractor/vendor/thtk/thtk.dll
+!src/th06nc_extractor/vendor/thtk/vcomp140.dll
+!src/th06nc_extractor/vendor/thtk/COPYING.txt
+!src/th06nc_extractor/vendor/thtk/README.thecl.txt

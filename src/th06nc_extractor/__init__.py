@@ -1,2 +1,5 @@
-def main() -> None:
-    print("Hello from th06nc-extractor!")
+"""TH06 New Classic resource toolkit."""
+
+__version__ = "0.3.0"
+
+__all__ = ["__version__"]

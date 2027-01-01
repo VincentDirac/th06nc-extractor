@@ -1,24 +1,37 @@
 [project]
 name = "th06nc-extractor"
-version = "0.1.0"
-description = "Add your description here"
+version = "0.3.0"
+description = "TH06 New Classic resource extractor with a unified pipeline, desktop GUI and standalone builds"
 readme = "README.md"
 authors = [{ name = "VincentDirac", email = "VincentDirac@qq.com" }]
-requires-python = ">=3.14"
+requires-python = ">=3.11"
 dependencies = [
-    "msgpack>=1.2.2",
-    "pillow>=12.3.0",
+    "msgpack>=1.2.4",
+    "pillow>=13.0.0",
     "texture2ddecoder>=1.0.6",
-    "zstandard>=0.25.0",
+    "zstandard>=0.26.0",
 ]
 
 [project.scripts]
-th06nc-extractor = "th06nc-extractor:main"
+# 不占用 th06nc / th06nc.exe：那是游戏本体的文件名
+th06nc-extractor = "th06nc_extractor.cli:main"
+th06nc-extractor-gui = "th06nc_extractor.gui:main"
+
+[dependency-groups]
+dev = ["pytest>=9.2.0"]
+build = ["pyinstaller>=6.22.3"]
+
+[tool.uv]
+default-groups = ["dev"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
 
 [[tool.uv.index]]
 url = "https://mirrors.aliyun.com/pypi/simple/"
 default = true
 
 [build-system]
-requires = ["uv_build>=0.12.11,<0.13.0"]
+requires = ["uv_build>=0.14.0,<0.15.0"]
 build-backend = "uv_build"
