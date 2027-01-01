@@ -30,6 +30,62 @@ def test_gui_launch_smoke(tmp_path, capsys):
     assert code == 0
 
 
+def test_diff_dialog_render_and_save_report(tk_root, synthetic_game, tmp_path):
+    from th06nc_extractor.diff import compare_games
+    from th06nc_extractor.gui import DiffDialog
+
+    dialog = DiffDialog(
+        tk_root,
+        initial_old=str(synthetic_game.game_dir),
+        initial_new=str(synthetic_game.game_dir),
+    )
+    try:
+        tk_root.update_idletasks()
+        assert dialog.old_var.get() == str(synthetic_game.game_dir)
+        assert dialog.extract_entry.instate(["disabled"])
+        dialog.extract_var.set(True)
+        dialog._toggle_extract()
+        assert not dialog.extract_entry.instate(["disabled"])
+        dialog.extract_var.set(False)
+        dialog._toggle_extract()
+        assert dialog.extract_entry.instate(["disabled"])
+
+        report = compare_games(
+            synthetic_game.game_dir,
+            synthetic_game.game_dir,
+            metadata_only=True,
+        )
+        dialog._render_report(report)
+        text = dialog.result_text.get("1.0", "end")
+        assert "版本对比" in text
+        assert not dialog.save_button.instate(["disabled"])
+
+        output = tmp_path / "diff.json"
+        dialog._write_report(output)
+        saved = json.loads(output.read_text(encoding="utf-8"))
+        assert saved["format"] == "th06nc-diff-v1"
+        assert saved["summary"]["resources_same_size"] == 5
+    finally:
+        try:
+            if dialog.winfo_exists():
+                dialog.destroy()
+        except tk.TclError:
+            pass
+
+
+def test_app_opens_diff_dialog(tk_root, synthetic_game, monkeypatch, tmp_path):
+    from th06nc_extractor.gui import DiffDialog, ExtractorApp
+
+    root = tk_root
+    app = ExtractorApp(root, config_path=tmp_path / "gui-diff.toml")
+    app.game_var.set(str(synthetic_game.game_dir))
+    created = []
+    monkeypatch.setattr(DiffDialog, "show", lambda self: created.append(self))
+    app._open_diff_dialog()
+    assert len(created) == 1
+    assert created[0].old_var.get() == str(synthetic_game.game_dir)
+
+
 def test_resource_selection_dialog(tk_root, synthetic_game, tmp_path):
     from th06nc_extractor.gui import ResourceSelectionDialog
 

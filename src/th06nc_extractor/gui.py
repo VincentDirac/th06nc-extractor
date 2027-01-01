@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import copy
+import json
 import os
 import queue
 import subprocess
@@ -19,6 +20,7 @@ from tkinter import filedialog, font as tkfont, messagebox, ttk
 
 from . import __version__
 from .config import AppConfig, default_config_path, load_config, save_config
+from .diff import compare_games, format_diff_summary
 from .discovery import discover_game, normalize_game_dir
 from .ecl import resolve_thecl
 from .errors import ConfigError, Th06Error
@@ -397,6 +399,500 @@ class ResourceSelectionDialog(tk.Toplevel):
         return self.result
 
 
+class DiffDialog(tk.Toplevel):
+    """Non-modal dialog for disk-light comparison of two game versions."""
+
+    def __init__(
+        self,
+        parent: tk.Misc,
+        *,
+        initial_old: str = "",
+        initial_new: str = "",
+    ) -> None:
+        super().__init__(parent)
+        self.title("版本对比（不落盘）")
+        self.configure(bg=BG)
+        self.geometry("980x760")
+        self.minsize(780, 580)
+        try:
+            self.transient(parent)
+        except tk.TclError:
+            pass
+        self._queue: queue.Queue[tuple[str, Any]] = queue.Queue()
+        self._running = False
+        self._report: dict[str, Any] | None = None
+        self._extracted_dir: Path | None = None
+
+        self.old_var = tk.StringVar(value=initial_old)
+        self.new_var = tk.StringVar(value=initial_new)
+        self.include_var = tk.StringVar()
+        self.packages_var = tk.StringVar()
+        self.extract_dir_var = tk.StringVar()
+        if initial_old and Path(initial_old).exists():
+            try:
+                suggested = Path(initial_old).resolve().with_name(
+                    Path(initial_old).resolve().name + "-changed"
+                )
+                self.extract_dir_var.set(str(suggested))
+            except OSError:
+                pass
+        self.metadata_only_var = tk.BooleanVar(value=False)
+        self.extract_var = tk.BooleanVar(value=False)
+        self.png_var = tk.BooleanVar(value=False)
+        self.status_var = tk.StringVar(value="请选择旧版本和新版本游戏目录")
+
+        self._build()
+        self.protocol("WM_DELETE_WINDOW", self._on_close)
+
+    def _font_family(self) -> str:
+        return tkfont.nametofont("TkDefaultFont").actual("family")
+
+    def _mono_family(self) -> str:
+        return tkfont.nametofont("TkFixedFont").actual("family")
+
+    def _build(self) -> None:
+        outer = ttk.Frame(self, style="Root.TFrame", padding=16)
+        outer.pack(fill="both", expand=True)
+        outer.columnconfigure(0, weight=1)
+        outer.rowconfigure(4, weight=1)
+
+        heading = ttk.Frame(outer, style="Root.TFrame")
+        heading.grid(row=0, column=0, sticky="ew", pady=(0, 10))
+        heading.columnconfigure(0, weight=1)
+        tk.Label(
+            heading,
+            text="版本对比",
+            bg=BG,
+            fg=TEXT,
+            font=(self._font_family(), 14, "bold"),
+        ).grid(row=0, column=0, sticky="w")
+        tk.Label(
+            heading,
+            text="在内存中比较两个游戏版本，不需要完整解包；内容模式按 SHA-256 比较，并把翻译表拆成逐 key / 逐语言差异。",
+            bg=BG,
+            fg=MUTED,
+            font=(self._font_family(), 9),
+            justify="left",
+            wraplength=920,
+        ).grid(row=1, column=0, sticky="w", pady=(4, 0))
+
+        form = ttk.Frame(outer, style="Card.TFrame", padding=10)
+        form.grid(row=1, column=0, sticky="ew")
+        form.columnconfigure(1, weight=1)
+        self._form_entries = []
+
+        def add_dir_row(row: int, label: str, var: tk.StringVar, browse) -> ttk.Entry:
+            ttk.Label(form, text=label, style="Card.TLabel").grid(
+                row=row, column=0, sticky="w", padx=(0, 10), pady=3
+            )
+            entry = ttk.Entry(form, textvariable=var)
+            entry.grid(row=row, column=1, sticky="ew", pady=3)
+            button = ttk.Button(
+                form, text="浏览…", style="Secondary.TButton", command=browse
+            )
+            button.grid(row=row, column=2, sticky="e", padx=(8, 0), pady=3)
+            self._form_entries.extend([(entry, "entry"), (button, "button")])
+            return entry
+
+        add_dir_row(0, "旧版本目录", self.old_var, self._browse_old)
+        add_dir_row(1, "新版本目录", self.new_var, self._browse_new)
+
+        ttk.Label(form, text="资源筛选", style="Card.TLabel").grid(
+            row=2, column=0, sticky="w", padx=(0, 10), pady=3
+        )
+        include_entry = ttk.Entry(form, textvariable=self.include_var)
+        include_entry.grid(row=2, column=1, columnspan=2, sticky="ew", pady=3)
+        self._form_entries.append((include_entry, "entry"))
+        ttk.Label(form, text="资源包", style="Card.TLabel").grid(
+            row=3, column=0, sticky="w", padx=(0, 10), pady=3
+        )
+        packages_entry = ttk.Entry(form, textvariable=self.packages_var)
+        packages_entry.grid(row=3, column=1, columnspan=2, sticky="ew", pady=3)
+        self._form_entries.append((packages_entry, "entry"))
+        ttk.Label(
+            form,
+            text="筛选 / 资源包留空表示全部；筛选支持 *.dds、localization.msgpack、!*.anm 等通配符，例如 frame_tutorial*.dds,replay00_ko.dds",
+            style="Hint.TLabel",
+            wraplength=900,
+            justify="left",
+        ).grid(row=4, column=0, columnspan=3, sticky="w", pady=(2, 0))
+
+        options = ttk.Frame(outer, style="Card.TFrame", padding=10)
+        options.grid(row=2, column=0, sticky="ew", pady=(8, 0))
+        options.columnconfigure(1, weight=1)
+        checks = ttk.Frame(options, style="Card.TFrame")
+        checks.grid(row=0, column=0, columnspan=3, sticky="w")
+        self.meta_check = ttk.Checkbutton(
+            checks,
+            text="仅元数据（只比名称与大小，最快）",
+            variable=self.metadata_only_var,
+            style="Card.TCheckbutton",
+        )
+        self.meta_check.pack(side="left")
+        self.extract_check = ttk.Checkbutton(
+            checks,
+            text="提取新版本中新增 / 变化的文件",
+            variable=self.extract_var,
+            style="Card.TCheckbutton",
+            command=self._toggle_extract,
+        )
+        self.extract_check.pack(side="left", padx=(18, 0))
+        self.png_check = ttk.Checkbutton(
+            checks,
+            text="提取 DDS 时同时转 PNG",
+            variable=self.png_var,
+            style="Card.TCheckbutton",
+        )
+        self.png_check.pack(side="left", padx=(18, 0))
+        ttk.Label(options, text="提取到", style="Card.TLabel").grid(
+            row=1, column=0, sticky="w", padx=(0, 10), pady=(8, 0)
+        )
+        self.extract_entry = ttk.Entry(options, textvariable=self.extract_dir_var)
+        self.extract_entry.grid(row=1, column=1, sticky="ew", pady=(8, 0))
+        self.extract_browse = ttk.Button(
+            options,
+            text="浏览…",
+            style="Secondary.TButton",
+            command=self._browse_extract,
+        )
+        self.extract_browse.grid(row=1, column=2, sticky="e", padx=(8, 0), pady=(8, 0))
+        self._form_entries.extend(
+            [(self.extract_entry, "entry"), (self.extract_browse, "button")]
+        )
+        self._toggle_extract()
+
+        actions = ttk.Frame(outer, style="Root.TFrame")
+        actions.grid(row=3, column=0, sticky="ew", pady=(8, 0))
+        actions.columnconfigure(0, weight=1)
+        tk.Label(
+            actions,
+            textvariable=self.status_var,
+            bg=BG,
+            fg=MUTED,
+            font=(self._font_family(), 9),
+            wraplength=640,
+            justify="left",
+        ).grid(row=0, column=0, sticky="w")
+        self.open_button = ttk.Button(
+            actions,
+            text="打开提取目录",
+            style="Secondary.TButton",
+            command=self._open_extract,
+        )
+        self.open_button.grid(row=0, column=1, padx=(8, 0))
+        self.open_button.state(["disabled"])
+        self.save_button = ttk.Button(
+            actions,
+            text="保存报告…",
+            style="Secondary.TButton",
+            command=self._save_report,
+        )
+        self.save_button.grid(row=0, column=2, padx=(8, 0))
+        self.save_button.state(["disabled"])
+        self.start_button = ttk.Button(
+            actions,
+            text="开始对比",
+            style="Accent.TButton",
+            command=self._start_compare,
+        )
+        self.start_button.grid(row=0, column=3, padx=(8, 0))
+
+        result_card = ttk.Frame(outer, style="Card.TFrame", padding=8)
+        result_card.grid(row=4, column=0, sticky="nsew", pady=(8, 0))
+        result_card.columnconfigure(0, weight=1)
+        result_card.rowconfigure(0, weight=1)
+        result_frame = tk.Frame(result_card, bg=CARD)
+        result_frame.grid(row=0, column=0, sticky="nsew")
+        result_frame.columnconfigure(0, weight=1)
+        result_frame.rowconfigure(0, weight=1)
+        self.result_text = tk.Text(
+            result_frame,
+            height=12,
+            wrap="word",
+            bg="#f8fafc",
+            fg=TEXT,
+            relief="flat",
+            borderwidth=0,
+            padx=10,
+            pady=8,
+            font=(self._mono_family(), 9),
+            state="disabled",
+        )
+        self.result_text.grid(row=0, column=0, sticky="nsew")
+        scrollbar = ttk.Scrollbar(
+            result_frame, orient="vertical", command=self.result_text.yview
+        )
+        scrollbar.grid(row=0, column=1, sticky="ns")
+        self.result_text.configure(yscrollcommand=scrollbar.set)
+        self._set_result(
+            "选择旧版本和新版本目录后点击“开始对比”。\n\n"
+            "- 默认比较解压后的内容哈希，不会把整个游戏解包到磁盘。\n"
+            "- 需要只看翻译差异时，筛选填 localization.msgpack。\n"
+            "- 需要拆出感兴趣的更新贴图时，筛选填 *.dds 或具体名字，并勾选提取与 PNG。\n"
+        )
+
+    def _browse_old(self) -> None:
+        self._browse_dir(self.old_var, "选择旧版本游戏目录")
+
+    def _browse_new(self) -> None:
+        self._browse_dir(self.new_var, "选择新版本游戏目录")
+
+    def _browse_extract(self) -> None:
+        selected = filedialog.askdirectory(
+            parent=self, title="选择提取目录", initialdir=self._initial_dir(self.extract_dir_var)
+        )
+        if selected:
+            self.extract_dir_var.set(selected)
+
+    def _initial_dir(self, var: tk.StringVar) -> str:
+        raw = var.get().strip()
+        if raw:
+            candidate = Path(raw).expanduser()
+            if candidate.is_dir():
+                return str(candidate)
+            if candidate.parent.is_dir():
+                return str(candidate.parent)
+        return str(Path.home())
+
+    def _browse_dir(self, var: tk.StringVar, title: str) -> None:
+        selected = filedialog.askdirectory(
+            parent=self, title=title, initialdir=self._initial_dir(var)
+        )
+        if selected:
+            var.set(selected)
+            if var is self.new_var and self._running is False:
+                current = self.extract_dir_var.get().strip()
+                if not current or current == self._suggest_extract(self.old_var.get()):
+                    self.extract_dir_var.set(self._suggest_extract(selected))
+
+    def _suggest_extract(self, game_dir: str) -> str:
+        raw = game_dir.strip()
+        if not raw:
+            return ""
+        try:
+            path = Path(raw).expanduser().resolve()
+            return str(path.with_name(path.name + "-changed"))
+        except OSError:
+            return ""
+
+    def _toggle_extract(self) -> None:
+        enabled = bool(self.extract_var.get())
+        state = ["!disabled"] if enabled else ["disabled"]
+        self.extract_entry.state(state)
+        self.extract_browse.state(state)
+        self.png_check.state(state)
+
+    def _set_busy(self, busy: bool) -> None:
+        self._running = busy
+        for widget, kind in self._form_entries:
+            if busy:
+                widget.state(["disabled"])
+            elif kind == "entry":
+                widget.state(["!disabled"])
+            else:
+                widget.state(["!disabled"])
+        for widget in (self.meta_check, self.extract_check):
+            if busy:
+                widget.state(["disabled"])
+            else:
+                widget.state(["!disabled"])
+        if busy:
+            self.png_check.state(["disabled"])
+            self.start_button.state(["disabled"])
+        else:
+            self.start_button.state(["!disabled"])
+            self._toggle_extract()
+
+    def _set_result(self, text: str) -> None:
+        self.result_text.configure(state="normal")
+        self.result_text.delete("1.0", "end")
+        self.result_text.insert("1.0", text)
+        self.result_text.configure(state="disabled")
+
+    def _start_compare(self) -> None:
+        if self._running:
+            return
+        old_raw = self.old_var.get().strip()
+        new_raw = self.new_var.get().strip()
+        for label, raw in (("旧版本目录", old_raw), ("新版本目录", new_raw)):
+            if not raw:
+                messagebox.showwarning("缺少目录", f"请选择{label}。", parent=self)
+                return
+            if not Path(raw).expanduser().exists():
+                messagebox.showwarning(
+                    "目录不存在", f"{label}不存在：\n{raw}", parent=self
+                )
+                return
+        extract_dir: Path | None = None
+        if self.extract_var.get():
+            raw_dir = self.extract_dir_var.get().strip()
+            if not raw_dir:
+                raw_dir = self._suggest_extract(new_raw)
+                self.extract_dir_var.set(raw_dir)
+            if not raw_dir:
+                messagebox.showwarning("缺少提取目录", "请选择提取目录。", parent=self)
+                return
+            extract_dir = Path(raw_dir).expanduser().resolve()
+            try:
+                old_path = Path(old_raw).expanduser().resolve()
+                new_path = Path(new_raw).expanduser().resolve()
+            except OSError:
+                old_path = new_path = Path()
+            if extract_dir in {old_path, new_path}:
+                messagebox.showwarning(
+                    "提取目录无效",
+                    "提取目录不能直接选择旧版本或新版本的根目录，请使用单独的子目录。",
+                    parent=self,
+                )
+                return
+
+        patterns = [
+            item.strip()
+            for item in self.include_var.get().replace(";", ",").split(",")
+            if item.strip()
+        ]
+        packages = [
+            item.strip()
+            for item in self.packages_var.get().replace(";", ",").split(",")
+            if item.strip()
+        ]
+        self._extracted_dir = extract_dir
+        self._report = None
+        self.save_button.state(["disabled"])
+        self.open_button.state(["disabled"])
+        self._set_result("")
+        self.status_var.set("准备对比…")
+        self._set_busy(True)
+        self._queue = queue.Queue()
+
+        def worker() -> None:
+            try:
+                report = compare_games(
+                    old_raw,
+                    new_raw,
+                    include_patterns=patterns,
+                    packages=packages,
+                    metadata_only=bool(self.metadata_only_var.get()),
+                    extract_dir=extract_dir,
+                    convert_png=bool(self.png_var.get()),
+                    progress=lambda message: self._queue.put(("progress", message)),
+                )
+                self._queue.put(("done", report))
+            except Exception as error:  # noqa: BLE001 - surfaced in the dialog
+                self._queue.put(("error", f"{type(error).__name__}: {error}"))
+
+        threading.Thread(target=worker, daemon=True).start()
+        self.after(80, self._poll_queue)
+
+    def _poll_queue(self) -> None:
+        if not self.winfo_exists():
+            return
+        finished = False
+        try:
+            while True:
+                kind, payload = self._queue.get_nowait()
+                if kind == "progress":
+                    self.status_var.set(str(payload))
+                elif kind == "done":
+                    self._finish(payload)
+                    finished = True
+                elif kind == "error":
+                    self._finish_error(str(payload))
+                    finished = True
+        except queue.Empty:
+            pass
+        if self._running and not finished:
+            self.after(80, self._poll_queue)
+
+    def _finish(self, report: dict[str, Any]) -> None:
+        self._report = report
+        self._set_result(format_diff_summary(report, limit=60))
+        self.status_var.set(
+            "对比完成：资源新增 {0} / 变化 {1} / 移除 {2}".format(
+                report.get("summary", {}).get("resources_added", 0),
+                report.get("summary", {}).get("resources_changed", 0),
+                report.get("summary", {}).get("resources_removed", 0),
+            )
+        )
+        self._set_busy(False)
+        self.save_button.state(["!disabled"])
+        if self._extracted_dir is not None and report.get("summary", {}).get("extracted_files", 0):
+            self.open_button.state(["!disabled"])
+        else:
+            self.open_button.state(["disabled"])
+
+    def _finish_error(self, message: str) -> None:
+        self.status_var.set("对比失败")
+        self._set_busy(False)
+        self._set_result(f"对比失败：\n{message}\n")
+        messagebox.showerror("对比失败", message, parent=self)
+
+    def _render_report(self, report: dict[str, Any]) -> None:
+        """Render an existing report (also used by tests)."""
+        self._report = report
+        self._finish(report)
+
+    def _write_report(self, path: Path) -> None:
+        if self._report is None:
+            raise Th06Error("还没有可保存的对比结果")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(
+            json.dumps(self._report, ensure_ascii=False, indent=2) + "\n",
+            encoding="utf-8",
+            newline="\n",
+        )
+
+    def _save_report(self) -> None:
+        if self._report is None:
+            return
+        selected = filedialog.asksaveasfilename(
+            parent=self,
+            title="保存对比报告",
+            defaultextension=".json",
+            initialfile="th06nc-diff.json",
+            filetypes=[("JSON 报告", "*.json"), ("所有文件", "*.*")],
+        )
+        if not selected:
+            return
+        try:
+            self._write_report(Path(selected))
+        except Exception as error:
+            messagebox.showerror("保存失败", str(error), parent=self)
+        else:
+            self.status_var.set(f"报告已保存：{selected}")
+
+    def _open_extract(self) -> None:
+        if self._extracted_dir is None or not self._extracted_dir.exists():
+            messagebox.showinfo(
+                "提取目录尚未生成", "还没有提取任何变化文件。", parent=self
+            )
+            return
+        try:
+            _open_in_file_manager(self._extracted_dir)
+        except Exception as error:
+            messagebox.showerror("无法打开目录", str(error), parent=self)
+
+    def _on_close(self) -> None:
+        if self._running:
+            messagebox.showinfo(
+                "正在对比", "对比仍在运行，请等待完成后再关闭。", parent=self
+            )
+            return
+        self.destroy()
+
+    def show(self) -> None:
+        self.update_idletasks()
+        try:
+            parent = self.master
+            x = parent.winfo_rootx() + max(0, (parent.winfo_width() - 980) // 2)
+            y = parent.winfo_rooty() + max(0, (parent.winfo_height() - 760) // 2)
+            self.geometry(f"+{x}+{y}")
+        except tk.TclError:
+            pass
+        self.lift()
+        self.focus_set()
+
+
 class ExtractorApp:
     def __init__(
         self,
@@ -747,6 +1243,20 @@ class ExtractorApp:
         self.output_hint.grid(
             row=3, column=1, columnspan=2, sticky="w", pady=(4, 0)
         )
+        self.diff_button = ttk.Button(
+            inner,
+            text="版本对比（不解包）…",
+            style="Secondary.TButton",
+            command=self._open_diff_dialog,
+        )
+        self.diff_button.grid(row=4, column=1, sticky="w", pady=(8, 0))
+        ttk.Label(
+            inner,
+            text="只读比较两个游戏版本：翻译逐 key 差异、贴图等资源的增删改，并可只提取新增 / 变化的文件。",
+            style="Hint.TLabel",
+            wraplength=720,
+            justify="left",
+        ).grid(row=5, column=1, columnspan=2, sticky="w", pady=(4, 0))
 
         self._lockable.extend(
             [
@@ -1173,6 +1683,13 @@ class ExtractorApp:
         self._scope_packages = []
         self._scope_patterns = []
         self._update_scope_status()
+
+    def _open_diff_dialog(self) -> None:
+        dialog = DiffDialog(
+            self.root,
+            initial_old=self.game_var.get().strip(),
+        )
+        dialog.show()
 
     def _open_scope_dialog(self) -> None:
         raw = self.game_var.get().strip()
