@@ -45,13 +45,18 @@ def test_diff_dialog_render_and_save_report(tk_root, synthetic_game, tmp_path):
     try:
         tk_root.update_idletasks()
         assert dialog.old_var.get() == str(synthetic_game.game_dir)
+        assert dialog.empty_card.grid_info() != {}
+        assert dialog.result_card.grid_info() == {}
+        assert dialog.detail.prev_button.cget("style") == "Tool.TButton"
         assert dialog.extract_entry.instate(["disabled"])
         dialog.extract_var.set(True)
         dialog._toggle_extract()
         assert not dialog.extract_entry.instate(["disabled"])
+        assert dialog.extract_entry.grid_info() != {}
         dialog.extract_var.set(False)
         dialog._toggle_extract()
         assert dialog.extract_entry.instate(["disabled"])
+        assert dialog.extract_entry.grid_info() == {}
 
         report = compare_games(
             synthetic_game.game_dir,
@@ -59,6 +64,8 @@ def test_diff_dialog_render_and_save_report(tk_root, synthetic_game, tmp_path):
             metadata_only=True,
         )
         dialog._render_report(report)
+        assert dialog.empty_card.grid_info() == {}
+        assert dialog.result_card.grid_info() != {}
         assert "资源：新增 0 / 变化 0 / 移除 0 / 相同 0" in dialog.summary_var.get()
         assert "同大小 5" in dialog.summary_var.get()
         assert not dialog.save_button.instate(["disabled"])
@@ -258,9 +265,13 @@ def test_directory_diff_dialog_line_diff_and_image_preview(tk_root, tmp_path):
 
     report = compare_directories(left, right)
     dialog = DirectoryDiffDialog(tk_root, initial_old=str(left), initial_new=str(right))
+    assert dialog.empty_card.grid_info() != {}
+    assert dialog.result_card.grid_info() == {}
     try:
         dialog._render_report(report)
         tk_root.update_idletasks()
+        assert dialog.empty_card.grid_info() == {}
+        assert dialog.result_card.grid_info() != {}
         values = [dialog.tree.item(iid, "values") for iid in dialog.tree.get_children()]
         assert [value[1] for value in values] == [
             "bin.dat",

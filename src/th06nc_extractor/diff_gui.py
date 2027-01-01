@@ -15,7 +15,7 @@ from typing import Any, Callable
 import tkinter as tk
 from tkinter import filedialog, font as tkfont, messagebox, ttk
 
-from PIL import Image, ImageTk
+from PIL import Image, ImageDraw, ImageTk
 
 from .errors import Th06Error
 from .filediff import (
@@ -90,6 +90,67 @@ def _looks_like_image(data: bytes) -> bool:
     if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
         return True
     return False
+
+
+def _make_compare_icon(size: int = 64) -> Image.Image:
+    """Draw a small, modern-looking "compare two files" illustration."""
+    scale = 4
+    canvas = size * scale
+    image = Image.new("RGBA", (canvas, canvas), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(image)
+    draw.ellipse(
+        [2 * scale, 2 * scale, canvas - 2 * scale, canvas - 2 * scale],
+        fill="#eff6ff",
+    )
+    left = [15 * scale, 13 * scale, 35 * scale, 45 * scale]
+    right = [27 * scale, 19 * scale, 47 * scale, 51 * scale]
+    draw.rounded_rectangle(left, radius=4 * scale, fill="#ffffff", outline="#93c5fd", width=scale)
+    draw.rounded_rectangle(right, radius=4 * scale, fill="#ffffff", outline="#2563eb", width=scale)
+    for row in range(3):
+        y = (21 + row * 6) * scale
+        draw.line([20 * scale, y, 30 * scale, y], fill="#bfdbfe", width=scale * 2)
+    for row in range(3):
+        y = (28 + row * 6) * scale
+        draw.line([32 * scale, y, 42 * scale, y], fill="#93c5fd", width=scale * 2)
+    return image.resize((size, size), Image.Resampling.LANCZOS)
+
+
+class EmptyState(tk.Frame):
+    """Centered empty/placeholder card used before any comparison result."""
+
+    def __init__(self, parent: tk.Misc, *, font_family: str) -> None:
+        super().__init__(parent, bg=CARD)
+        self.font_family = font_family
+        self.grid_columnconfigure(0, weight=1)
+        self.grid_rowconfigure(0, weight=1)
+        self.grid_rowconfigure(2, weight=1)
+
+        self._icon_photo = ImageTk.PhotoImage(_make_compare_icon(64))
+        content = tk.Frame(self, bg=CARD)
+        content.grid(row=1, column=0)
+        tk.Label(content, image=self._icon_photo, bg=CARD).pack()
+        self.title_var = tk.StringVar()
+        self.body_var = tk.StringVar()
+        tk.Label(
+            content,
+            textvariable=self.title_var,
+            bg=CARD,
+            fg=TEXT,
+            font=(font_family, 12, "bold"),
+        ).pack(pady=(10, 4))
+        tk.Label(
+            content,
+            textvariable=self.body_var,
+            bg=CARD,
+            fg=MUTED,
+            font=(font_family, 9),
+            justify="center",
+            wraplength=520,
+        ).pack()
+
+    def set_state(self, title: str, body: str) -> None:
+        self.title_var.set(title)
+        self.body_var.set(body)
 
 
 class SideBySideTextDiff(tk.Frame):
@@ -414,41 +475,41 @@ class DiffDetailPanel(tk.Frame):
             font=(font_family, 8),
             anchor="w",
             justify="left",
-            wraplength=620,
+            wraplength=760,
         ).grid(row=1, column=0, sticky="w", pady=(2, 0))
 
         toolbar = tk.Frame(self, bg=CARD, padx=10, pady=4)
         toolbar.grid(row=1, column=0, sticky="ew")
         toolbar.columnconfigure(2, weight=1)
         self.prev_button = ttk.Button(
-            toolbar, text="上一处", style="Secondary.TButton", command=self._prev
+            toolbar, text="上一处", style="Tool.TButton", command=self._prev
         )
         self.prev_button.grid(row=0, column=0)
         self.next_button = ttk.Button(
-            toolbar, text="下一处", style="Secondary.TButton", command=self._next
+            toolbar, text="下一处", style="Tool.TButton", command=self._next
         )
-        self.next_button.grid(row=0, column=1, padx=(6, 0))
+        self.next_button.grid(row=0, column=1, padx=(2, 0))
         self.open_left_button = ttk.Button(
             toolbar,
             text="用默认应用打开左侧",
-            style="Secondary.TButton",
+            style="Tool.TButton",
             command=self._open_left,
         )
         self.open_left_button.grid(row=0, column=3)
         self.open_right_button = ttk.Button(
             toolbar,
             text="用默认应用打开右侧",
-            style="Secondary.TButton",
+            style="Tool.TButton",
             command=self._open_right,
         )
-        self.open_right_button.grid(row=0, column=4, padx=(6, 0))
+        self.open_right_button.grid(row=0, column=4, padx=(2, 0))
         self.open_location_button = ttk.Button(
             toolbar,
             text="打开所在位置",
-            style="Secondary.TButton",
+            style="Tool.TButton",
             command=self._open_location,
         )
-        self.open_location_button.grid(row=0, column=5, padx=(6, 0))
+        self.open_location_button.grid(row=0, column=5, padx=(2, 0))
 
         self.body = tk.Frame(self, bg=CARD)
         self.body.grid(row=2, column=0, sticky="nsew", padx=8, pady=(0, 8))
@@ -591,10 +652,7 @@ class DiffDetailPanel(tk.Frame):
         widget.set_texts(old_text or "", new_text or "")
         self._text_diff = widget
         self.title_var.set(title)
-        combined_meta = " · ".join(
-            part for part in (meta, widget.summary_text) if part
-        )
-        self.meta_var.set(combined_meta)
+        self.meta_var.set("\n".join(part for part in (meta, widget.summary_text) if part))
         self._enable_nav()
         if widget.change_starts:
             widget.jump_next()
@@ -693,10 +751,10 @@ class DirectoryDiffDialog(tk.Toplevel):
         self.configure(bg=BG)
         screen_width = self.winfo_screenwidth()
         screen_height = self.winfo_screenheight()
-        width = min(1220, max(940, screen_width - 80))
-        height = min(840, max(620, screen_height - 120))
+        width = min(1260, max(960, screen_width - 80))
+        height = min(860, max(620, screen_height - 100))
         self.geometry(f"{width}x{height}")
-        self.minsize(min(940, width), min(620, height))
+        self.minsize(min(960, width), min(620, height))
         try:
             self.transient(parent)
         except tk.TclError:
@@ -723,62 +781,62 @@ class DirectoryDiffDialog(tk.Toplevel):
         self.protocol("WM_DELETE_WINDOW", self._on_close)
 
     def _build(self) -> None:
-        outer = ttk.Frame(self, style="Root.TFrame", padding=16)
+        outer = ttk.Frame(self, style="Root.TFrame", padding=(14, 10, 14, 12))
         outer.pack(fill="both", expand=True)
         outer.columnconfigure(0, weight=1)
         outer.rowconfigure(3, weight=1)
 
         heading = ttk.Frame(outer, style="Root.TFrame")
-        heading.grid(row=0, column=0, sticky="ew", pady=(0, 10))
+        heading.grid(row=0, column=0, sticky="ew", pady=(0, 8))
         heading.columnconfigure(0, weight=1)
         tk.Label(
             heading,
             text="目录对比",
             bg=BG,
             fg=TEXT,
-            font=(self.font_family, 14, "bold"),
+            font=(self.font_family, 13, "bold"),
         ).grid(row=0, column=0, sticky="w")
         tk.Label(
             heading,
-            text="逐文件比较两个目录（例如两个版本解包/解码后的输出）。点击文件即可逐行查看文本差异；图片可预览并用系统默认应用打开。",
+            text="逐文件比较两个目录（例如两个版本解包 / 解码后的输出）。点击文件即可逐行查看文本差异；图片可预览并用系统默认应用打开。",
             bg=BG,
             fg=MUTED,
             font=(self.font_family, 9),
             justify="left",
             wraplength=1120,
-        ).grid(row=1, column=0, sticky="w", pady=(4, 0))
+        ).grid(row=1, column=0, sticky="w", pady=(2, 0))
 
-        form = ttk.Frame(outer, style="Card.TFrame", padding=10)
+        form = ttk.Frame(outer, style="Card.TFrame", padding=(12, 8))
         form.grid(row=1, column=0, sticky="ew")
         form.columnconfigure(1, weight=1)
 
         def add_dir_row(row: int, label: str, var: tk.StringVar, browse) -> None:
             ttk.Label(form, text=label, style="Card.TLabel").grid(
-                row=row, column=0, sticky="w", padx=(0, 10), pady=3
+                row=row, column=0, sticky="w", padx=(0, 10), pady=2
             )
             entry = ttk.Entry(form, textvariable=var)
-            entry.grid(row=row, column=1, sticky="ew", pady=3)
+            entry.grid(row=row, column=1, sticky="ew", pady=2)
             button = ttk.Button(
                 form, text="浏览…", style="Secondary.TButton", command=browse
             )
-            button.grid(row=row, column=2, sticky="e", padx=(8, 0), pady=3)
+            button.grid(row=row, column=2, sticky="e", padx=(8, 0), pady=2)
             self._form_entries.extend([(entry, "entry"), (button, "button")])
 
         add_dir_row(0, "左侧目录（旧）", self.old_var, self._browse_old)
         add_dir_row(1, "右侧目录（新）", self.new_var, self._browse_new)
 
         ttk.Label(form, text="筛选", style="Card.TLabel").grid(
-            row=2, column=0, sticky="w", padx=(0, 10), pady=3
+            row=2, column=0, sticky="w", padx=(0, 10), pady=2
         )
         include_entry = ttk.Entry(form, textvariable=self.include_var)
-        include_entry.grid(row=2, column=1, columnspan=2, sticky="ew", pady=3)
+        include_entry.grid(row=2, column=1, columnspan=2, sticky="ew", pady=2)
         self._form_entries.append((include_entry, "entry"))
         ttk.Label(
             form,
             text="留空比较全部；支持 *.json,*.csv、localization_*、!*.dds 等通配符。",
             style="Hint.TLabel",
             justify="left",
-        ).grid(row=3, column=0, columnspan=3, sticky="w", pady=(2, 0))
+        ).grid(row=3, column=0, columnspan=3, sticky="w", pady=(1, 0))
 
         self.metadata_check = ttk.Checkbutton(
             form,
@@ -786,10 +844,10 @@ class DirectoryDiffDialog(tk.Toplevel):
             variable=self.metadata_only_var,
             style="Card.TCheckbutton",
         )
-        self.metadata_check.grid(row=4, column=0, columnspan=2, sticky="w", pady=(6, 0))
+        self.metadata_check.grid(row=4, column=0, columnspan=2, sticky="w", pady=(4, 0))
 
         actions = ttk.Frame(outer, style="Root.TFrame")
-        actions.grid(row=2, column=0, sticky="ew", pady=(8, 0))
+        actions.grid(row=2, column=0, sticky="ew", pady=(6, 0))
         actions.columnconfigure(0, weight=1)
         tk.Label(
             actions,
@@ -816,12 +874,25 @@ class DirectoryDiffDialog(tk.Toplevel):
         )
         self.start_button.grid(row=0, column=2, padx=(8, 0))
 
-        result_card = ttk.Frame(outer, style="Card.TFrame", padding=8)
-        result_card.grid(row=3, column=0, sticky="nsew", pady=(8, 0))
-        result_card.columnconfigure(0, weight=1)
-        result_card.rowconfigure(1, weight=1)
+        self.result_host = tk.Frame(outer, bg=BG)
+        self.result_host.grid(row=3, column=0, sticky="nsew", pady=(6, 0))
+        self.result_host.grid_columnconfigure(0, weight=1)
+        self.result_host.grid_rowconfigure(0, weight=1)
 
-        summary_bar = tk.Frame(result_card, bg=CARD)
+        self.empty_card = ttk.Frame(
+            self.result_host, style="Card.TFrame", padding=(12, 12)
+        )
+        self.empty_card.grid(row=0, column=0, sticky="nsew")
+        self.empty_state = EmptyState(self.empty_card, font_family=self.font_family)
+        self.empty_state.pack(fill="both", expand=True)
+
+        self.result_card = ttk.Frame(self.result_host, style="Card.TFrame", padding=8)
+        self.result_card.grid(row=0, column=0, sticky="nsew")
+        self.result_card.grid_remove()
+        self.result_card.columnconfigure(0, weight=1)
+        self.result_card.rowconfigure(1, weight=1)
+
+        summary_bar = tk.Frame(self.result_card, bg=CARD)
         summary_bar.grid(row=0, column=0, sticky="ew", pady=(0, 6))
         summary_bar.columnconfigure(0, weight=1)
         self.summary_var = tk.StringVar(value="尚未对比")
@@ -844,7 +915,7 @@ class DirectoryDiffDialog(tk.Toplevel):
         self.show_same_check.grid(row=0, column=1, sticky="e")
 
         paned = tk.PanedWindow(
-            result_card,
+            self.result_card,
             orient="horizontal",
             bg=BORDER,
             bd=0,
@@ -873,9 +944,9 @@ class DirectoryDiffDialog(tk.Toplevel):
         self.tree.column("new", width=78, minwidth=60, stretch=False, anchor="e")
         self.tree.grid(row=0, column=0, sticky="nsew")
         tree_y = ttk.Scrollbar(list_frame, orient="vertical", command=self.tree.yview)
-        tree_y.grid(row=0, column=1, sticky="ns")
+        tree_y.grid(row=0, column=1, sticky="ns", padx=(2, 0))
         tree_x = ttk.Scrollbar(list_frame, orient="horizontal", command=self.tree.xview)
-        tree_x.grid(row=1, column=0, sticky="ew")
+        tree_x.grid(row=1, column=0, sticky="ew", pady=(2, 0))
         self.tree.configure(yscrollcommand=tree_y.set, xscrollcommand=tree_x.set)
         self.tree.tag_configure("added", foreground=SUCCESS)
         self.tree.tag_configure("removed", foreground=DANGER)
@@ -890,14 +961,17 @@ class DirectoryDiffDialog(tk.Toplevel):
         )
         paned.add(list_frame, minsize=300, stretch="never", width=360)
         paned.add(self.detail, minsize=480, stretch="always")
-        self.detail.show_message(
-            "目录对比",
+        self._set_empty(
+            "还没有对比内容",
             "选择左右两个目录后点击“开始对比”。\n\n"
-            "对比完成后在左侧选择文件：\n"
-            "- 文本 / CSV / JSON / 代码：并排逐行对比，可跳转上一处 / 下一处差异；\n"
-            "- 图片（含 DDS）：显示缩略预览，并可用默认应用打开；\n"
-            "- 其他二进制：显示大小、SHA-256 与首个不同字节位置。\n",
+            "结果会逐个文件列在左侧，点击 CSV / JSON / 代码可并排逐行查看差异；\n"
+            "图片（含 DDS）可预览并用系统默认应用打开。",
         )
+
+    def _set_empty(self, title: str, body: str) -> None:
+        self.empty_state.set_state(title, body)
+        self.result_card.grid_remove()
+        self.empty_card.grid()
 
     # ----------------------------------------------------------------- browse
     def _initial_dir(self, var: tk.StringVar) -> str:
@@ -964,7 +1038,10 @@ class DirectoryDiffDialog(tk.Toplevel):
         self._report = None
         self._shown_iid = None
         self.save_button.state(["disabled"])
-        self.summary_var.set("正在对比…")
+        self._set_empty(
+            "正在对比…",
+            "正在读取两侧目录并比较文件，请稍候。\n进度会显示在窗口上方状态栏中。",
+        )
         self.status_var.set("准备对比…")
         self._set_busy(True)
         self._queue = queue.Queue()
@@ -1008,8 +1085,11 @@ class DirectoryDiffDialog(tk.Toplevel):
     def _finish_error(self, message: str) -> None:
         self._set_busy(False)
         self.status_var.set("对比失败")
-        self.summary_var.set("对比失败")
-        self.detail.show_message("对比失败", message)
+        self._set_empty(
+            "对比失败",
+            message
+            + "\n\n请检查目录路径与访问权限后重试。",
+        )
         messagebox.showerror("对比失败", message, parent=self)
 
     def _render_report(self, report: dict[str, Any]) -> None:
@@ -1032,6 +1112,8 @@ class DirectoryDiffDialog(tk.Toplevel):
             + f" · 共 {total} 个文件"
         )
         self.status_var.set("对比完成")
+        self.empty_card.grid_remove()
+        self.result_card.grid()
         self._all_rows = []
         old_root = Path(report["old"]["directory"])
         new_root = Path(report["new"]["directory"])

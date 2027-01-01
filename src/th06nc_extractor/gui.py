@@ -30,6 +30,7 @@ from .diff import compare_games, load_package_resource
 from .diff_gui import (
     DirectoryDiffDialog,
     DiffDetailPanel,
+    EmptyState,
     IMAGE_SUFFIXES,
     STATUS_LABELS,
     _looks_like_image,
@@ -438,10 +439,10 @@ class DiffDialog(tk.Toplevel):
         self.configure(bg=BG)
         screen_width = self.winfo_screenwidth()
         screen_height = self.winfo_screenheight()
-        width = min(1220, max(940, screen_width - 80))
-        height = min(840, max(620, screen_height - 120))
+        width = min(1260, max(960, screen_width - 80))
+        height = min(860, max(620, screen_height - 100))
         self.geometry(f"{width}x{height}")
-        self.minsize(min(940, width), min(620, height))
+        self.minsize(min(960, width), min(620, height))
         try:
             self.transient(parent)
         except tk.TclError:
@@ -473,7 +474,13 @@ class DiffDialog(tk.Toplevel):
         self.show_same_var = tk.BooleanVar(value=False)
         self.extract_var = tk.BooleanVar(value=False)
         self.png_var = tk.BooleanVar(value=False)
-        self.status_var = tk.StringVar(value="请选择旧版本和新版本游戏目录")
+        if initial_old and initial_new:
+            initial_status = "已填入版本目录，设置筛选条件后点击“开始对比”"
+        elif initial_old:
+            initial_status = "请选择新版本游戏目录"
+        else:
+            initial_status = "请选择旧版本和新版本游戏目录"
+        self.status_var = tk.StringVar(value=initial_status)
 
         self._build()
         self.protocol("WM_DELETE_WINDOW", self._on_close)
@@ -485,46 +492,46 @@ class DiffDialog(tk.Toplevel):
         return tkfont.nametofont("TkFixedFont").actual("family")
 
     def _build(self) -> None:
-        outer = ttk.Frame(self, style="Root.TFrame", padding=16)
+        outer = ttk.Frame(self, style="Root.TFrame", padding=(14, 10, 14, 12))
         outer.pack(fill="both", expand=True)
         outer.columnconfigure(0, weight=1)
         outer.rowconfigure(4, weight=1)
 
         heading = ttk.Frame(outer, style="Root.TFrame")
-        heading.grid(row=0, column=0, sticky="ew", pady=(0, 10))
+        heading.grid(row=0, column=0, sticky="ew", pady=(0, 8))
         heading.columnconfigure(0, weight=1)
         tk.Label(
             heading,
             text="版本对比",
             bg=BG,
             fg=TEXT,
-            font=(self._font_family(), 14, "bold"),
+            font=(self._font_family(), 13, "bold"),
         ).grid(row=0, column=0, sticky="w")
         tk.Label(
             heading,
-            text="在内存中比较两个游戏版本，不需要完整解包；内容模式按 SHA-256 比较，并把翻译表拆成逐 key / 逐语言差异。",
+            text="在内存中比较两个游戏版本，不需要完整解包；点击结果中的资源即可看并排逐行差异（本地化自动解码为 JSON，ECL 反汇编），并可只提取新增 / 变化的文件。",
             bg=BG,
             fg=MUTED,
             font=(self._font_family(), 9),
             justify="left",
-            wraplength=920,
-        ).grid(row=1, column=0, sticky="w", pady=(4, 0))
+            wraplength=1120,
+        ).grid(row=1, column=0, sticky="w", pady=(2, 0))
 
-        form = ttk.Frame(outer, style="Card.TFrame", padding=10)
+        form = ttk.Frame(outer, style="Card.TFrame", padding=(12, 8))
         form.grid(row=1, column=0, sticky="ew")
         form.columnconfigure(1, weight=1)
         self._form_entries = []
 
         def add_dir_row(row: int, label: str, var: tk.StringVar, browse) -> ttk.Entry:
             ttk.Label(form, text=label, style="Card.TLabel").grid(
-                row=row, column=0, sticky="w", padx=(0, 10), pady=3
+                row=row, column=0, sticky="w", padx=(0, 10), pady=2
             )
             entry = ttk.Entry(form, textvariable=var)
-            entry.grid(row=row, column=1, sticky="ew", pady=3)
+            entry.grid(row=row, column=1, sticky="ew", pady=2)
             button = ttk.Button(
                 form, text="浏览…", style="Secondary.TButton", command=browse
             )
-            button.grid(row=row, column=2, sticky="e", padx=(8, 0), pady=3)
+            button.grid(row=row, column=2, sticky="e", padx=(8, 0), pady=2)
             self._form_entries.extend([(entry, "entry"), (button, "button")])
             return entry
 
@@ -532,27 +539,27 @@ class DiffDialog(tk.Toplevel):
         add_dir_row(1, "新版本目录", self.new_var, self._browse_new)
 
         ttk.Label(form, text="资源筛选", style="Card.TLabel").grid(
-            row=2, column=0, sticky="w", padx=(0, 10), pady=3
+            row=2, column=0, sticky="w", padx=(0, 10), pady=2
         )
         include_entry = ttk.Entry(form, textvariable=self.include_var)
-        include_entry.grid(row=2, column=1, columnspan=2, sticky="ew", pady=3)
+        include_entry.grid(row=2, column=1, columnspan=2, sticky="ew", pady=2)
         self._form_entries.append((include_entry, "entry"))
         ttk.Label(form, text="资源包", style="Card.TLabel").grid(
-            row=3, column=0, sticky="w", padx=(0, 10), pady=3
+            row=3, column=0, sticky="w", padx=(0, 10), pady=2
         )
         packages_entry = ttk.Entry(form, textvariable=self.packages_var)
-        packages_entry.grid(row=3, column=1, columnspan=2, sticky="ew", pady=3)
+        packages_entry.grid(row=3, column=1, columnspan=2, sticky="ew", pady=2)
         self._form_entries.append((packages_entry, "entry"))
         ttk.Label(
             form,
             text="筛选 / 资源包留空表示全部；筛选支持 *.dds、localization.msgpack、!*.anm 等通配符，例如 frame_tutorial*.dds,replay00_ko.dds",
             style="Hint.TLabel",
-            wraplength=900,
+            wraplength=1000,
             justify="left",
-        ).grid(row=4, column=0, columnspan=3, sticky="w", pady=(2, 0))
+        ).grid(row=4, column=0, columnspan=3, sticky="w", pady=(1, 0))
 
-        options = ttk.Frame(outer, style="Card.TFrame", padding=10)
-        options.grid(row=2, column=0, sticky="ew", pady=(8, 0))
+        options = ttk.Frame(outer, style="Card.TFrame", padding=(12, 6))
+        options.grid(row=2, column=0, sticky="ew", pady=(6, 0))
         options.columnconfigure(1, weight=1)
         checks = ttk.Frame(options, style="Card.TFrame")
         checks.grid(row=0, column=0, columnspan=3, sticky="w")
@@ -578,25 +585,31 @@ class DiffDialog(tk.Toplevel):
             style="Card.TCheckbutton",
         )
         self.png_check.pack(side="left", padx=(18, 0))
-        ttk.Label(options, text="提取到", style="Card.TLabel").grid(
-            row=1, column=0, sticky="w", padx=(0, 10), pady=(8, 0)
+        self.extract_label = ttk.Label(options, text="提取到", style="Card.TLabel")
+        self.extract_label.grid(
+            row=1, column=0, sticky="w", padx=(0, 10), pady=(6, 0)
         )
         self.extract_entry = ttk.Entry(options, textvariable=self.extract_dir_var)
-        self.extract_entry.grid(row=1, column=1, sticky="ew", pady=(8, 0))
+        self.extract_entry.grid(row=1, column=1, sticky="ew", pady=(6, 0))
         self.extract_browse = ttk.Button(
             options,
             text="浏览…",
             style="Secondary.TButton",
             command=self._browse_extract,
         )
-        self.extract_browse.grid(row=1, column=2, sticky="e", padx=(8, 0), pady=(8, 0))
+        self.extract_browse.grid(row=1, column=2, sticky="e", padx=(8, 0), pady=(6, 0))
+        self._extract_row_widgets = [
+            self.extract_label,
+            self.extract_entry,
+            self.extract_browse,
+        ]
         self._form_entries.extend(
             [(self.extract_entry, "entry"), (self.extract_browse, "button")]
         )
         self._toggle_extract()
 
         actions = ttk.Frame(outer, style="Root.TFrame")
-        actions.grid(row=3, column=0, sticky="ew", pady=(8, 0))
+        actions.grid(row=3, column=0, sticky="ew", pady=(6, 0))
         actions.columnconfigure(0, weight=1)
         tk.Label(
             actions,
@@ -631,13 +644,27 @@ class DiffDialog(tk.Toplevel):
         )
         self.start_button.grid(row=0, column=3, padx=(8, 0))
 
-        result_card = ttk.Frame(outer, style="Card.TFrame", padding=8)
-        result_card.grid(row=4, column=0, sticky="nsew", pady=(8, 0))
+        self.result_host = tk.Frame(outer, bg=BG)
+        self.result_host.grid(row=4, column=0, sticky="nsew", pady=(6, 0))
+        self.result_host.grid_columnconfigure(0, weight=1)
+        self.result_host.grid_rowconfigure(0, weight=1)
+
+        self.empty_card = ttk.Frame(
+            self.result_host, style="Card.TFrame", padding=(12, 12)
+        )
+        self.empty_card.grid(row=0, column=0, sticky="nsew")
+        self.empty_state = EmptyState(self.empty_card, font_family=self._font_family())
+        self.empty_state.pack(fill="both", expand=True)
+
+        result_card = ttk.Frame(self.result_host, style="Card.TFrame", padding=8)
+        result_card.grid(row=0, column=0, sticky="nsew")
+        result_card.grid_remove()
+        self.result_card = result_card
         result_card.columnconfigure(0, weight=1)
         result_card.rowconfigure(1, weight=1)
 
         summary_bar = tk.Frame(result_card, bg=CARD)
-        summary_bar.grid(row=0, column=0, sticky="ew", pady=(0, 6))
+        summary_bar.grid(row=0, column=0, sticky="ew", pady=(0, 5))
         summary_bar.columnconfigure(0, weight=1)
         self.summary_var = tk.StringVar(value="尚未对比")
         tk.Label(
@@ -688,9 +715,9 @@ class DiffDialog(tk.Toplevel):
         self.tree.column("new", width=74, minwidth=56, stretch=False, anchor="e")
         self.tree.grid(row=0, column=0, sticky="nsew")
         tree_y = ttk.Scrollbar(list_frame, orient="vertical", command=self.tree.yview)
-        tree_y.grid(row=0, column=1, sticky="ns")
+        tree_y.grid(row=0, column=1, sticky="ns", padx=(2, 0))
         tree_x = ttk.Scrollbar(list_frame, orient="horizontal", command=self.tree.xview)
-        tree_x.grid(row=1, column=0, sticky="ew")
+        tree_x.grid(row=1, column=0, sticky="ew", pady=(2, 0))
         self.tree.configure(yscrollcommand=tree_y.set, xscrollcommand=tree_x.set)
         self.tree.tag_configure("added", foreground=SUCCESS)
         self.tree.tag_configure("removed", foreground=DANGER)
@@ -705,16 +732,20 @@ class DiffDialog(tk.Toplevel):
             font_family=self._font_family(),
             mono_family=self._mono_family(),
         )
-        paned.add(list_frame, minsize=280, stretch="never", width=340)
+        paned.add(list_frame, minsize=280, stretch="never", width=320)
         paned.add(self.detail, minsize=500, stretch="always")
-        self.detail.show_message(
-            "版本对比",
+        self._set_empty(
+            "还没有对比内容",
             "选择旧版本和新版本目录后点击“开始对比”。\n\n"
-            "- 默认在内存中比较解包后的内容哈希，不会把整个游戏解包到磁盘；\n"
-            "- 对比完成后在左侧选择资源，即可在右侧查看逐行差异；\n"
-            "- 本地化 MessagePack 会自动解码为规范 JSON 后逐行对比，ECL 会反汇编后对比；\n"
-            "- 需要对比具体 CSV / JSON / 代码文件时，可用主界面的“目录对比…”。\n",
+            "默认在内存中比较解包后的内容哈希，不会把整个游戏解包到磁盘；\n"
+            "结果里的 localization.msgpack 会自动解码为规范 JSON 后逐行对比，\n"
+            "ECL 会反汇编后逐行对比，贴图可预览并用系统默认应用打开。",
         )
+
+    def _set_empty(self, title: str, body: str) -> None:
+        self.empty_state.set_state(title, body)
+        self.result_card.grid_remove()
+        self.empty_card.grid()
 
     def _browse_old(self) -> None:
         self._browse_dir(self.old_var, "选择旧版本游戏目录")
@@ -762,6 +793,11 @@ class DiffDialog(tk.Toplevel):
 
     def _toggle_extract(self) -> None:
         enabled = bool(self.extract_var.get())
+        for widget in self._extract_row_widgets:
+            if enabled:
+                widget.grid()
+            else:
+                widget.grid_remove()
         state = ["!disabled"] if enabled else ["disabled"]
         self.extract_entry.state(state)
         self.extract_browse.state(state)
@@ -796,8 +832,10 @@ class DiffDialog(tk.Toplevel):
         self._shown_iid = None
         self._current_row = None
         self._blob_cache = {}
-        self.summary_var.set("正在对比…")
-        self.detail.show_message("正在对比", "正在读取并比较两个版本，请稍候…\n")
+        self._set_empty(
+            "正在对比…",
+            "正在读取并比较两个版本，请稍候。\n进度会显示在窗口上方状态栏中。",
+        )
 
     def _on_toggle_same(self) -> None:
         if self._report is None:
@@ -1360,13 +1398,17 @@ class DiffDialog(tk.Toplevel):
             self.open_button.state(["!disabled"])
         else:
             self.open_button.state(["disabled"])
+        self.empty_card.grid_remove()
+        self.result_card.grid()
         self._populate_tree(select_first=True)
 
     def _finish_error(self, message: str) -> None:
         self.status_var.set("对比失败")
-        self.summary_var.set("对比失败")
         self._set_busy(False)
-        self.detail.show_message("对比失败", f"{message}\n")
+        self._set_empty(
+            "对比失败",
+            message + "\n\n请检查目录路径与访问权限后重试。",
+        )
         messagebox.showerror("对比失败", message, parent=self)
 
     def _render_report(self, report: dict[str, Any]) -> None:
