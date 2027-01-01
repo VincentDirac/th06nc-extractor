@@ -188,3 +188,29 @@ def test_first_difference_and_size_formatting():
     assert format_byte_size(512) == "512 B"
     assert format_byte_size(2048) == "2.0 KiB"
     assert format_byte_size(2 * 1024 * 1024) == "2.00 MiB"
+
+
+def test_text_diff_rows_trims_common_prefix_and_suffix():
+    old_lines = [f"line {i}" for i in range(5000)]
+    new_lines = list(old_lines)
+    new_lines[2500] = "changed in the middle"
+    new_lines.insert(2600, "inserted line")
+    rows = text_diff_rows("\n".join(old_lines), "\n".join(new_lines))
+    assert len(rows) == len(new_lines)
+    changed = [row for row in rows if row.tag != "equal"]
+    assert [row.tag for row in changed] == ["replace", "insert"]
+    assert changed[0].old_text == "line 2500"
+    assert changed[0].new_text == "changed in the middle"
+    assert changed[1].new_text == "inserted line"
+
+
+def test_text_diff_rows_large_repetitive_middle_uses_autojunk():
+    old_lines = ["mov eax, 0"] * 3000
+    new_lines = list(old_lines)
+    new_lines[0] = "mov eax, 1"
+    new_lines[-1] = "mov eax, 2"
+    rows = text_diff_rows("\n".join(old_lines), "\n".join(new_lines))
+    assert len(rows) == 3000
+    assert rows[0].tag == "replace" and rows[0].old_text == "mov eax, 0"
+    assert rows[-1].tag == "replace" and rows[-1].new_text == "mov eax, 2"
+    assert all(row.tag == "equal" for row in rows[1:-1])

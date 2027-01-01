@@ -11,13 +11,22 @@ import hashlib
 import json
 import shutil
 from collections.abc import Callable, Iterable
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
 from .discovery import discover_game, resolve_executable
 from .errors import Th06Error
 from .msgpack_codec import decode_bytes as decode_msgpack_bytes
-from .pkgl import PkglRecord, read_package, safe_name, unpack_resource, xor_decode
+from .pkgl import (
+    PkglRecord,
+    read_package,
+    read_package_index,
+    read_resource,
+    safe_name,
+    unpack_resource,
+    xor_decode,
+)
 from .resources import resource_selected
 from .textures import convert_dds
 
@@ -164,6 +173,14 @@ def _diff_translation_bytes(
     return _diff_localization_maps(old_map, new_map)
 
 
+@lru_cache(maxsize=32)
+def _cached_package_index(
+    package_path: str, _mtime_ns: int, _size: int
+) -> tuple[int, tuple[PkglRecord, ...]]:
+    seed, records = read_package_index(Path(package_path))
+    return seed, tuple(records)
+
+
 def load_package_resource(
     game_dir: Path | str,
     package_file: str | None,
@@ -175,7 +192,10 @@ def load_package_resource(
     """Decode one resource from a game's PKGL package on demand.
 
     Used by the GUI diff viewer to compare a selected resource without
-    re-running the full comparison or extracting anything to disk.
+    re-running the full comparison or extracting anything to disk.  Only the
+    package index and the requested resource's bytes are read; the parsed
+    index is cached per package file so clicking through resources does not
+    re-read multi-hundred-megabyte DAT files.
     """
     if not package_file:
         return None
@@ -191,11 +211,14 @@ def load_package_resource(
                 break
         else:
             return None
-    raw, _seed, _index_size, records = read_package(package_path)
+    stat = package_path.stat()
+    _seed, records = _cached_package_index(
+        str(package_path), stat.st_mtime_ns, stat.st_size
+    )
     wanted = resource_name.casefold()
     for record in records:
         if str(record["name"]).casefold() == wanted:
-            return _decode_record(raw, record)
+            return read_resource(package_path, record, file_size=stat.st_size)
     return None
 
 

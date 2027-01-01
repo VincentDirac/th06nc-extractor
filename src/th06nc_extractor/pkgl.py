@@ -145,6 +145,52 @@ def read_package(dat: Path) -> tuple[bytes, int, int, list[PkglRecord]]:
     return raw, package_seed, index_size, records
 
 
+def read_package_index(dat: Path) -> tuple[int, list[PkglRecord]]:
+    """Read only the PKGL header and index, without loading payload data.
+
+    Used when only one resource is needed (for example the GUI diff viewer
+    inspecting a single file inside a multi-hundred-megabyte DAT).
+    """
+    with dat.open("rb") as stream:
+        header = stream.read(8)
+        if len(header) < 8:
+            raise ValueError(f"{dat} 文件头不完整")
+        if header[:4] != b"PKGL":
+            raise ValueError(f"{dat} 不是 PKGL 文件")
+        index_size = struct.unpack_from("<I", header, 4)[0]
+        try:
+            package_seed = zlib.crc32(dat.stem.encode("ascii")) & 0xFFFFFFFF
+        except UnicodeEncodeError as error:
+            raise ValueError(f"资源包文件名必须为 ASCII: {dat.name}") from error
+        encrypted_index = stream.read(index_size)
+    if len(encrypted_index) != index_size:
+        raise ValueError(f"{dat.name} 的索引超出文件末尾")
+    records = parse_index(xor_decode(encrypted_index, package_seed))
+    return package_seed, records
+
+
+def read_resource(
+    dat: Path, record: PkglRecord, *, file_size: int | None = None
+) -> bytes:
+    """Decode one resource by reading only its own bytes from *dat*."""
+    offset = int(record["offset"])
+    size = int(record["size"])
+    end = offset + size
+    if offset < 0 or size < 0:
+        raise ValueError(f"资源 {record['name']} 的偏移或大小无效")
+    if file_size is None:
+        file_size = dat.stat().st_size
+    if end > file_size:
+        raise ValueError(f"资源 {record['name']} 超出资源包范围")
+    with dat.open("rb") as stream:
+        stream.seek(offset)
+        blob = stream.read(size)
+    if len(blob) != size:
+        raise ValueError(f"资源 {record['name']} 数据不完整")
+    decoded = xor_decode(blob, int(record["seed"]))
+    return unpack_resource(decoded, int(record["field_06"]))
+
+
 def extract_package(
     dat: Path,
     resources_dir: Path,

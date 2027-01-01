@@ -188,7 +188,7 @@ def decode_text(data: bytes) -> tuple[str | None, str]:
     return None, "无法识别的文本编码"
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class DiffRow:
     """One aligned row of a side-by-side line diff."""
 
@@ -202,6 +202,11 @@ class DiffRow:
         return asdict(self)
 
 
+# Above this many lines, difflib's "popular line" heuristic is enabled so
+# repetitive files cannot trigger its quadratic worst case.
+AUTOJUNK_LINE_THRESHOLD = 2000
+
+
 def _normalized_lines(text: str) -> list[str]:
     normalized = text.replace("\r\n", "\n").replace("\r", "\n")
     if not normalized:
@@ -209,69 +214,166 @@ def _normalized_lines(text: str) -> list[str]:
     return normalized.splitlines()
 
 
-def text_diff_rows(old_text: str, new_text: str) -> list[DiffRow]:
-    """Build aligned side-by-side rows for a line-level diff."""
-    old_lines = _normalized_lines(old_text)
-    new_lines = _normalized_lines(new_text)
-    matcher = difflib.SequenceMatcher(None, old_lines, new_lines, autojunk=False)
+def _diff_block(
+    old_lines: list[str],
+    new_lines: list[str],
+    old_offset: int,
+    new_offset: int,
+) -> list[DiffRow]:
+    """Diff two line ranges; offsets are 0-based starts in the full files."""
+    if not old_lines and not new_lines:
+        return []
+    if not new_lines:
+        return [
+            DiffRow("delete", old_offset + offset + 1, None, line, "")
+            for offset, line in enumerate(old_lines)
+        ]
+    if not old_lines:
+        return [
+            DiffRow("insert", None, new_offset + offset + 1, "", line)
+            for offset, line in enumerate(new_lines)
+        ]
+    if old_lines == new_lines:
+        return [
+            DiffRow(
+                "equal",
+                old_offset + offset + 1,
+                new_offset + offset + 1,
+                line,
+                line,
+            )
+            for offset, line in enumerate(old_lines)
+        ]
+
+    autojunk = len(old_lines) + len(new_lines) > AUTOJUNK_LINE_THRESHOLD
+    matcher = difflib.SequenceMatcher(None, old_lines, new_lines, autojunk=autojunk)
     rows: list[DiffRow] = []
     for tag, old_start, old_end, new_start, new_end in matcher.get_opcodes():
-        if tag == "equal":
-            for offset in range(old_end - old_start):
-                rows.append(
-                    DiffRow(
-                        "equal",
-                        old_start + offset + 1,
-                        new_start + offset + 1,
-                        old_lines[old_start + offset],
-                        new_lines[new_start + offset],
-                    )
-                )
-            continue
         old_block = old_lines[old_start:old_end]
         new_block = new_lines[new_start:new_end]
+        if tag == "equal":
+            rows.extend(
+                DiffRow(
+                    "equal",
+                    old_offset + old_start + offset + 1,
+                    new_offset + new_start + offset + 1,
+                    old_block[offset],
+                    new_block[offset],
+                )
+                for offset in range(old_end - old_start)
+            )
+            continue
         if tag == "replace":
             paired = min(len(old_block), len(new_block))
-            for offset in range(paired):
-                rows.append(
-                    DiffRow(
-                        "replace",
-                        old_start + offset + 1,
-                        new_start + offset + 1,
-                        old_block[offset],
-                        new_block[offset],
-                    )
+            rows.extend(
+                DiffRow(
+                    "equal" if old_block[offset] == new_block[offset] else "replace",
+                    old_offset + old_start + offset + 1,
+                    new_offset + new_start + offset + 1,
+                    old_block[offset],
+                    new_block[offset],
                 )
-            for offset in range(paired, len(old_block)):
-                rows.append(
-                    DiffRow(
-                        "delete",
-                        old_start + offset + 1,
-                        None,
-                        old_block[offset],
-                        "",
-                    )
+                for offset in range(paired)
+            )
+            rows.extend(
+                DiffRow(
+                    "delete",
+                    old_offset + old_start + offset + 1,
+                    None,
+                    old_block[offset],
+                    "",
                 )
-            for offset in range(paired, len(new_block)):
-                rows.append(
-                    DiffRow(
-                        "insert",
-                        None,
-                        new_start + offset + 1,
-                        "",
-                        new_block[offset],
-                    )
+                for offset in range(paired, len(old_block))
+            )
+            rows.extend(
+                DiffRow(
+                    "insert",
+                    None,
+                    new_offset + new_start + offset + 1,
+                    "",
+                    new_block[offset],
                 )
+                for offset in range(paired, len(new_block))
+            )
         elif tag == "delete":
-            for offset, line in enumerate(old_block):
-                rows.append(
-                    DiffRow("delete", old_start + offset + 1, None, line, "")
+            rows.extend(
+                DiffRow(
+                    "delete",
+                    old_offset + old_start + offset + 1,
+                    None,
+                    line,
+                    "",
                 )
+                for offset, line in enumerate(old_block)
+            )
         elif tag == "insert":
-            for offset, line in enumerate(new_block):
-                rows.append(
-                    DiffRow("insert", None, new_start + offset + 1, "", line)
+            rows.extend(
+                DiffRow(
+                    "insert",
+                    None,
+                    new_offset + new_start + offset + 1,
+                    "",
+                    line,
                 )
+                for offset, line in enumerate(new_block)
+            )
+    return rows
+
+
+def text_diff_rows(old_text: str, new_text: str) -> list[DiffRow]:
+    """Build aligned side-by-side rows for a line-level diff.
+
+    Common prefix and suffix lines are matched outside difflib so typical
+    edits in huge CSV / JSON / ASM files are diffed almost instantly.  Only
+    the changed middle goes through ``SequenceMatcher``, which switches to its
+    popular-line heuristic for large inputs.
+    """
+    old_lines = _normalized_lines(old_text)
+    new_lines = _normalized_lines(new_text)
+    if old_lines == new_lines:
+        return _diff_block(old_lines, new_lines, 0, 0)
+
+    limit = min(len(old_lines), len(new_lines))
+    prefix = 0
+    while prefix < limit and old_lines[prefix] == new_lines[prefix]:
+        prefix += 1
+
+    suffix = 0
+    max_suffix = limit - prefix
+    while (
+        suffix < max_suffix
+        and old_lines[len(old_lines) - 1 - suffix]
+        == new_lines[len(new_lines) - 1 - suffix]
+    ):
+        suffix += 1
+
+    rows: list[DiffRow] = []
+    if prefix:
+        rows.extend(
+            DiffRow("equal", index, index, old_lines[index - 1], old_lines[index - 1])
+            for index in range(1, prefix + 1)
+        )
+    rows.extend(
+        _diff_block(
+            old_lines[prefix : len(old_lines) - suffix],
+            new_lines[prefix : len(new_lines) - suffix],
+            prefix,
+            prefix,
+        )
+    )
+    if suffix:
+        old_tail = len(old_lines) - suffix
+        new_tail = len(new_lines) - suffix
+        rows.extend(
+            DiffRow(
+                "equal",
+                old_tail + offset + 1,
+                new_tail + offset + 1,
+                old_lines[old_tail + offset],
+                new_lines[new_tail + offset],
+            )
+            for offset in range(suffix)
+        )
     return rows
 
 

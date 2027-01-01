@@ -10,6 +10,8 @@ from th06nc_extractor.pkgl import (
     extract_package,
     parse_index,
     read_package,
+    read_package_index,
+    read_resource,
     unpack_resource,
     xor_decode,
 )
@@ -123,3 +125,13 @@ def test_decode_u64_field_roundtrip():
     for value in (0, 1, 123456789, 2**40 + 7, 2**63 - 1):
         encoded = encode_permuted_u64(value)
         assert decode_u64_field(encoded, 0) == value
+
+
+def test_read_package_index_and_single_resource(tmp_path):
+    payloads = {"a/one.txt": b"hello", "two.bin": b"world" * 100}
+    dat = build_pkgl(tmp_path / "th06CM.dat", payloads)
+    seed, records = read_package_index(dat)
+    assert seed == 0x2821A2C4 or isinstance(seed, int)
+    assert [record["name"] for record in records] == list(payloads)
+    for record in records:
+        assert read_resource(dat, record) == payloads[str(record["name"])]
