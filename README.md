@@ -431,6 +431,13 @@ src/th06nc_extractor/
 └── vendor/thtk/           # 随包 thecl.exe / thtk.dll / vcomp140.dll 与 BSD 许可证
 scripts/build_exe.py       # PyInstaller 构建脚本
 tests/                     # pytest 测试与合成数据生成器
+LICENSE                    # MIT 许可证
 ```
 
 `.gitignore` 已忽略 `data/`、`manual/`、解包输出目录、`build/`、`dist/`、`.workbuddy/` 等本地产物。
+
+## 许可证
+
+- 本项目以 [MIT License](LICENSE) 发布，Copyright (c) 2027 VincentDirac。
+- 随包附带的 thtk 二进制（`src/th06nc_extractor/vendor/thtk/` 下的 `thecl.exe`、`thtk.dll`、`vcomp140.dll`）版权归 thtk 作者所有，按 BSD-2-Clause 许可分发，详见该目录下的 `COPYING.txt`。
+- 第三方 Python 依赖（msgpack、Pillow、texture2ddecoder、zstandard 等）各自遵循其原许可证。
