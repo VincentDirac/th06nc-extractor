@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 
 from th06nc_extractor import __version__
@@ -91,6 +92,12 @@ def test_cli_check(synthetic_game, tmp_path, capsys):
     assert result["packages"] == ["th06CM.dat"]
     assert result["executable"].endswith("th06nc.exe")
     assert "thecl" in result and "ffmpeg" in result
+    expected_sha = hashlib.sha256(
+        (synthetic_game.game_dir / "th06nc.exe").read_bytes()
+    ).hexdigest()
+    assert result["exe_sha256"] == expected_sha
+    assert result["exe_size"] == (synthetic_game.game_dir / "th06nc.exe").stat().st_size
+    assert result["known_build"] is None
 
     capsys.readouterr()
     code = main(["check", "--config", str(config_path), "--game", str(tmp_path / "nope")])
@@ -132,7 +139,62 @@ def test_cli_check_classic_game(tmp_path, capsys):
     out = capsys.readouterr().out
     assert code == 0
     assert "版本：原典（TH06C）" in out
+    assert "EXE SHA-256：" in out and "未登记" in out
     assert "结论：可以开始处理" in out
+
+
+def test_cli_check_recognizes_known_build(tmp_path, capsys, monkeypatch):
+    from th06nc_extractor import cli as cli_module
+
+    root = tmp_path / "th06c"
+    root.mkdir()
+    exe_bytes = b"MZ-known-build"
+    (root / "th06c.exe").write_bytes(exe_bytes)
+    (root / "th06CM.dat").write_bytes(b"PKGL" + b"\x00" * 16)
+    sha = hashlib.sha256(exe_bytes).hexdigest()
+    monkeypatch.setitem(
+        cli_module.KNOWN_NEW_CLASSIC_BUILDS,
+        sha,
+        {"build": "12345678", "version": "9.9.9", "notice_date": "2026-01-01"},
+    )
+    config_path = tmp_path / "check-known.toml"
+    capsys.readouterr()
+    code = main(
+        ["check", "--config", str(config_path), "--game", str(root), "--json"]
+    )
+    result = json.loads(capsys.readouterr().out)
+    assert code == 0
+    assert result["known_build"] == {
+        "build": "12345678",
+        "version": "9.9.9",
+        "notice_date": "2026-01-01",
+    }
+
+    capsys.readouterr()
+    code = main(["check", "--config", str(config_path), "--game", str(root)])
+    out = capsys.readouterr().out
+    assert code == 0
+    assert sha in out
+    assert "已知构建：Steam build 12345678 · 9.9.9，公告 2026-01-01" in out
+
+
+def test_known_new_classic_builds_table():
+    from th06nc_extractor.discovery import KNOWN_NEW_CLASSIC_BUILDS
+
+    by_build = {entry["build"]: sha for sha, entry in KNOWN_NEW_CLASSIC_BUILDS.items()}
+    assert by_build["25306795"] == (
+        "48630a42a2eb6762d0db2a7e0d151203efbe67220fef7d2f9d0d51857928ac82"
+    )
+    assert by_build["27253772"] == (
+        "ef36252b990b9b4a402f7e1730758b3af0e924b7ed21f14c2df726987534c90d"
+    )
+    assert by_build["27438036"] == (
+        "aaaf4bb974a4e652cd5a7a573af6c28104d5d413d7594df9115358c053f23b55"
+    )
+    assert by_build[""] == (
+        "07850c8c6e469c0e82c13423e6d0d096a88d693455bdacacbb44c0aa3bcce473"
+    )
+    assert all(len(sha) == 64 for sha in KNOWN_NEW_CLASSIC_BUILDS)
 
 
 def test_cli_run_with_include(synthetic_game, tmp_path, capsys):

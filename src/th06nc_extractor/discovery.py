@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -17,6 +18,43 @@ EDITION_LABELS: dict[str, str] = {
     EDITION_CLASSIC: "原典（TH06C）",
     EDITION_STANDARD: "原版 / 汉化版（标准 TH06 DAT）",
 }
+
+# Known Steam builds of 东方红魔乡:新典 (app 4659620), keyed by the SHA-256 of
+# th06nc.exe. Build IDs and EXE hashes are cross-checked against
+# thprac-th06nc README_NC.md, the SteamDB app page (public build 27438036,
+# built 2026-12-16, updated 2026-12-17) and official Steam notices
+# (1.0.6 on 2026-09-24, 1.0.8 on 2026-12-10, follow-up on 2026-12-17).
+KNOWN_NEW_CLASSIC_BUILDS: dict[str, dict[str, str]] = {
+    "48630a42a2eb6762d0db2a7e0d151203efbe67220fef7d2f9d0d51857928ac82": {
+        "build": "25306795",
+        "version": "1.0.6",
+        "notice_date": "2026-09-24",
+    },
+    "ef36252b990b9b4a402f7e1730758b3af0e924b7ed21f14c2df726987534c90d": {
+        "build": "27253772",
+        "version": "1.0.8",
+        "notice_date": "2026-12-10",
+    },
+    "aaaf4bb974a4e652cd5a7a573af6c28104d5d413d7594df9115358c053f23b55": {
+        "build": "27438036",
+        "version": "1.0.8 之后的小更新",
+        "notice_date": "2026-12-17",
+    },
+    "07850c8c6e469c0e82c13423e6d0d096a88d693455bdacacbb44c0aa3bcce473": {
+        "build": "",
+        "version": "1.03（旧版）",
+        "notice_date": "",
+    },
+}
+
+
+def sha256_file(path: Path | str) -> str:
+    """Return the SHA-256 hex digest of a file, read in 1 MiB chunks."""
+    digest = hashlib.sha256()
+    with Path(path).open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
 
 
 def edition_label(edition: str) -> str:

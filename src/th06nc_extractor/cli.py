@@ -19,7 +19,7 @@ from .config import (
     update_config_values,
 )
 from .diff import compare_games, format_diff_summary
-from .discovery import discover_game
+from .discovery import KNOWN_NEW_CLASSIC_BUILDS, discover_game, sha256_file
 from .ecl import resolve_thecl
 from .errors import Th06Error
 from .pipeline import ProgressEvent, run_pipeline
@@ -369,9 +369,19 @@ def _handle_check(args: argparse.Namespace) -> int:
     )
     ffmpeg = resolve_ffmpeg(config.ffmpeg_path)
     thecl = resolve_thecl(config.thecl_path)
+    exe_sha256: str | None = None
+    exe_size: int | None = None
+    known_build: dict[str, str] | None = None
+    if files.exe_path is not None and files.exe_path.is_file():
+        exe_size = files.exe_path.stat().st_size
+        exe_sha256 = sha256_file(files.exe_path)
+        known_build = KNOWN_NEW_CLASSIC_BUILDS.get(exe_sha256)
     result = files.to_dict()
     result["ffmpeg"] = str(ffmpeg) if ffmpeg else None
     result["thecl"] = str(thecl) if thecl else None
+    result["exe_sha256"] = exe_sha256
+    result["exe_size"] = exe_size
+    result["known_build"] = dict(known_build) if known_build is not None else None
     result["ready"] = bool(files.ok and files.exe_path is not None)
     if args.json:
         _print_json(result)
@@ -379,6 +389,26 @@ def _handle_check(args: argparse.Namespace) -> int:
         print(f"游戏目录：{result['game_dir']}")
         print(f"版本：{result.get('edition_label', '未知')}")
         print(f"可执行文件：{result['executable'] or '未找到'}")
+        if exe_sha256:
+            print(f"EXE SHA-256：{exe_sha256}（{exe_size} 字节）")
+            if known_build:
+                build_text = (
+                    f"Steam build {known_build['build']}"
+                    if known_build.get("build")
+                    else "无公开 build 号"
+                )
+                notice = (
+                    f"，公告 {known_build['notice_date']}"
+                    if known_build.get("notice_date")
+                    else ""
+                )
+                print(
+                    f"已知构建：{build_text} · {known_build['version']}{notice}"
+                )
+            else:
+                print("已知构建：未登记（仅记录哈希，可用于版本对比）")
+        else:
+            print("EXE SHA-256：未找到可执行文件")
         print(f"数据目录：{result['data_dir'] or '未找到'}")
         print(f"PKGL 资源包（{len(result['packages'])}）：{', '.join(result['packages']) or '无'}")
         print(f"FFmpeg：{result['ffmpeg'] or '未找到（仅影响非原生支持的 DDS 格式）'}")

@@ -63,6 +63,8 @@ uv run th06nc-extractor config show
 uv run th06nc-extractor config set game_dir "D:\Games\TH06NC" parse_ecl true
 ```
 
+`check` 会识别版本、资源包与外部工具，并记录游戏 EXE 的 SHA-256 与大小（文本和 `--json` 都包含 `exe_sha256`、`exe_size`、`known_build`）。如果 EXE 命中已知 Steam 构建，还会显示对应 build 号与版本：当前登记 `25306795` = 1.0.6、`27253772` = 1.0.8、`27438036` = 1.0.8 之后的小更新（2026-12-17 公告）、以及首发 1.03 旧版；其他构建只记录哈希。
+
 常用 `run` 选项：
 
 | 选项 | 说明 |
