@@ -397,13 +397,12 @@ def _handle_check(args: argparse.Namespace) -> int:
                     if known_build.get("build")
                     else "无公开 build 号"
                 )
-                notice = (
-                    f"，公告 {known_build['notice_date']}"
-                    if known_build.get("notice_date")
-                    else ""
-                )
+                details: list[str] = []
+                if known_build.get("notice_date"):
+                    details.append(f"公告 {known_build['notice_date']}")
+                detail_text = f"（{'，'.join(details)}）" if details else ""
                 print(
-                    f"已知构建：{build_text} · {known_build['version']}{notice}"
+                    f"已知构建：{build_text} · {known_build['version']}{detail_text}"
                 )
             else:
                 print("已知构建：未登记（仅记录哈希，可用于版本对比）")

@@ -155,7 +155,11 @@ def test_cli_check_recognizes_known_build(tmp_path, capsys, monkeypatch):
     monkeypatch.setitem(
         cli_module.KNOWN_NEW_CLASSIC_BUILDS,
         sha,
-        {"build": "12345678", "version": "9.9.9", "notice_date": "2026-01-01"},
+        {
+            "build": "12345678",
+            "version": "9.9.9",
+            "notice_date": "2026-01-01",
+        },
     )
     config_path = tmp_path / "check-known.toml"
     capsys.readouterr()
@@ -175,7 +179,9 @@ def test_cli_check_recognizes_known_build(tmp_path, capsys, monkeypatch):
     out = capsys.readouterr().out
     assert code == 0
     assert sha in out
-    assert "已知构建：Steam build 12345678 · 9.9.9，公告 2026-01-01" in out
+    assert (
+        "已知构建：Steam build 12345678 · 9.9.9（公告 2026-01-01）"
+    ) in out
 
 
 def test_known_new_classic_builds_table():
@@ -191,10 +197,14 @@ def test_known_new_classic_builds_table():
     assert by_build["27438036"] == (
         "aaaf4bb974a4e652cd5a7a573af6c28104d5d413d7594df9115358c053f23b55"
     )
-    assert by_build[""] == (
+    assert by_build["25160848"] == (
         "07850c8c6e469c0e82c13423e6d0d096a88d693455bdacacbb44c0aa3bcce473"
     )
     assert all(len(sha) == 64 for sha in KNOWN_NEW_CLASSIC_BUILDS)
+    assert all(
+        entry.get("build") and entry.get("version") and entry.get("notice_date")
+        for entry in KNOWN_NEW_CLASSIC_BUILDS.values()
+    )
 
 
 def test_cli_run_with_include(synthetic_game, tmp_path, capsys):

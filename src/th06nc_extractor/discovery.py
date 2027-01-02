@@ -20,10 +20,19 @@ EDITION_LABELS: dict[str, str] = {
 }
 
 # Known Steam builds of 东方红魔乡:新典 (app 4659620), keyed by the SHA-256 of
-# th06nc.exe. Build IDs and EXE hashes are cross-checked against
-# thprac-th06nc README_NC.md, the SteamDB app page (public build 27438036,
-# built 2026-12-16, updated 2026-12-17) and official Steam notices
-# (1.0.6 on 2026-09-24, 1.0.8 on 2026-12-10, follow-up on 2026-12-17).
+# th06nc.exe. EXE hashes were collected from public documentation and local
+# installs; build IDs come from the SteamDB depot 4659621 manifest history /
+# patches table (public build 27438036); notice_date is the official notice
+# date from the Steam news feed (Japan date).
+#
+# Note on version numbers: the game itself still shows "ver 1.03" (title
+# screen of TH06C / TH06NC, and readme.txt in the game directory, identical
+# in 1.0.6 and 1.0.8, with changelog entry "26/09/10 ver 1.03 -
+# Classic/NewClassic").  That continues the original TH06 series numbering
+# (last original release 1.02f) for both Classic and New Classic.  The 1.0.x
+# numbers are the official release version numbers from the store update
+# notices.  Build 25160848 is the only public Steam build before 1.0.6
+# (2026-09-09).
 KNOWN_NEW_CLASSIC_BUILDS: dict[str, dict[str, str]] = {
     "48630a42a2eb6762d0db2a7e0d151203efbe67220fef7d2f9d0d51857928ac82": {
         "build": "25306795",
@@ -41,9 +50,9 @@ KNOWN_NEW_CLASSIC_BUILDS: dict[str, dict[str, str]] = {
         "notice_date": "2026-12-17",
     },
     "07850c8c6e469c0e82c13423e6d0d096a88d693455bdacacbb44c0aa3bcce473": {
-        "build": "",
-        "version": "1.03（旧版）",
-        "notice_date": "",
+        "build": "25160848",
+        "version": "首发版本",
+        "notice_date": "2026-09-09",
     },
 }
 
