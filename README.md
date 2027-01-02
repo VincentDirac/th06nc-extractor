@@ -436,6 +436,20 @@ LICENSE                    # MIT 许可证
 
 `.gitignore` 已忽略 `data/`、`manual/`、解包输出目录、`build/`、`dist/`、`.workbuddy/` 等本地产物。
 
+## 致谢
+
+- **ZUN / 上海爱丽丝幻乐团**：东方 Project 与《东方红魔乡》系列原作。
+- **thtk 作者与贡献者**：DAT / ANM / MSG / ECL 等格式工具，以及随包的 `thecl.exe` / `thtk.dll`（BSD-2-Clause）。
+- **th06nc-re-data、thdat-nc 等公开逆向资料与工具的作者**：PKGL 容器、TH06NC 扩展指令与数据结构参考。
+- **thunpack**：与本工具互补的通用东方正作素材解包器，handoff 目录格式互相兼容。
+- **第三方库**：texture2ddecoder、Pillow、msgpack、zstandard、PyInstaller、uv。
+
+## 免责声明
+
+- 本工具是免费开源的非官方辅助工具，与上海爱丽丝幻乐团、ZUN、Alliance Arts、Steam、任天堂、索尼及各游戏平台无任何关联，也未获其认可或授权。
+- 《东方红魔乡》系列的游戏程序、图像、音乐、文本等资源版权归原作者及权利方所有；本仓库与发行附件不包含游戏本体或游戏资源文件，使用时请确保拥有合法购买的游戏副本。
+- 工具仅用于个人学习、格式研究、备份以及对自己游戏数据的提取与对比；请勿将提取出的资源用于再分发或其他侵权用途。使用本工具产生的任何后果由使用者自行承担，软件按“现状”提供、不附带任何担保（详见 MIT 许可）。
+
 ## 许可证
 
 - 本项目以 [MIT License](LICENSE) 发布，Copyright (c) 2027 VincentDirac。
