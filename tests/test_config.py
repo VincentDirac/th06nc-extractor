@@ -28,6 +28,7 @@ def test_config_roundtrip(tmp_path):
         use_thecl=False,
         convert_bgm=False,
         bgm_dirs=["bgm", "bgm2", "bgm", "extra\\sub"],
+        embed_bgm_loop_points=True,
         category_overrides={"bin": "other", ".wav": "audio/voice"},
         thecl_path="D:/tools/thecl.exe",
     ).validate()
@@ -44,6 +45,7 @@ def test_config_roundtrip(tmp_path):
     assert parsed["handoff_dir"] == str(tmp_path / "handoff")
     assert parsed["packages"] == ["th06CM", "th06ST"]
     assert parsed["bgm_dirs"] == ["bgm", "bgm2", "extra/sub"]
+    assert parsed["embed_bgm_loop_points"] is True
     assert parsed["category_overrides"][".bin"] == "other"
 
 
@@ -55,6 +57,7 @@ def test_missing_config_returns_defaults(tmp_path):
     assert config.use_thecl is True
     assert config.convert_bgm is True
     assert config.bgm_dirs == ["bgm", "bgm2"]
+    assert config.embed_bgm_loop_points is False
 
 
 def test_config_env_override(tmp_path, monkeypatch):
@@ -100,6 +103,7 @@ def test_parse_config_value():
     assert parse_config_value("parse_ecl", "on") is True
     assert parse_config_value("packages", " a , b.dat ,") == ["a", "b.dat"]
     assert parse_config_value("bgm_dirs", "bgm, bgm2") == ["bgm", "bgm2"]
+    assert parse_config_value("embed_bgm_loop_points", "true") is True
     assert parse_config_value("category_overrides", '{"log":"text"}') == {"log": "text"}
     with pytest.raises(ConfigError):
         parse_config_value("parse_ecl", "maybe")

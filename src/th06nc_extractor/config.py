@@ -43,6 +43,7 @@ class AppConfig:
     use_thecl: bool = True
     convert_bgm: bool = True
     bgm_dirs: list[str] = field(default_factory=lambda: ["bgm", "bgm2"])
+    embed_bgm_loop_points: bool = False
     convert_textures: bool = True
     skip_existing_textures: bool = True
     ffmpeg_path: str = ""

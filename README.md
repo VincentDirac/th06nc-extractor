@@ -12,7 +12,7 @@
 - **内置 ECL 解析器**：针对 TH06NC 的反汇编（`.asm`）与结构化 JSON，已识别 NC 新增的 opcode 200 / 201 与 timeline 14，不再报未知警告；同时随包附带可用的 `thecl.exe` 生成参考输出。
 - **版本对比**：`diff` 命令在内存中比较两个游戏版本的资源包与外部文件，不解包、不占磁盘，并可只把新增 / 变化的文件提取出来。
 - **逐文件、逐行查看**：图形界面的版本对比与“目录对比”都能并排查看文本差异；除了整行红绿底色外，还会像 Notepad-- 一样在行内进一步高亮真正改动的字符。目录对比以可展开的文件夹树展示两侧差异（支持全部展开 / 收起），点击 CSV / JSON / 代码 / ECL / MessagePack 查看逐行 diff；图片可预览并用系统默认应用打开。
-- **BGM 解密**：把 `data/bgm`、`data/bgm2` 下无法直接播放的私有 `.opus` 转成标准 Ogg Opus（`.ogg`）。
+- **BGM 解密**：把 `data/bgm`、`data/bgm2` 下无法直接播放的私有 `.opus` 转成标准 Ogg Opus（`.ogg`）；可选读取 `th06MD.dat` 里的 `.pos` 循环点并写入 `LOOPSTART` / `LOOPEND` 标签。
 - **贴图原生转换**：BC1–BC7 与未压缩 BGRA/RGBA 等 DDS 全部由原生解码完成，两个已知游戏版本都不需要 FFmpeg。
 - **独立可执行文件**：PyInstaller 打包的 `th06nc-extractor.exe` 与 `th06nc-extractor-gui.exe`，目标机器无需 Python。
 
@@ -39,7 +39,7 @@ uv run th06nc-extractor run --game "D:\Games\TH06NC" --output "D:\Games\TH06NC-e
 
 1. 选择游戏目录，界面会立即显示识别到的版本（新典 / 原典）、EXE、数据目录和资源包数量。
 2. 需要时修改输出目录；留空则输出到游戏目录旁的 `<游戏目录名>-extracted`。
-3. 在“处理选项”中勾选需要的步骤：解包、EXE 资源清单、MessagePack 解码、本地化对照表、ECL 解析、调用 `thecl.exe`、BGM 解密、DDS 转 PNG、跳过已有 PNG、运行前清理输出。
+3. 在“处理选项”中勾选需要的步骤：解包、EXE 资源清单、MessagePack 解码、本地化对照表、ECL 解析、调用 `thecl.exe`、BGM 解密、写入 BGM 循环点（`.pos` → Ogg 标签）、DDS 转 PNG、跳过已有 PNG、运行前清理输出。
 4. 点击“按需选择…”可以打开资源选择对话框：
    - 列出每个资源包以及“筛选匹配 / 包内资源”数量，点击行切换勾选；
    - 输入通配符筛选，支持 `*.ecl`、`ecldata1.ecl`、`!*.dds` 等，也提供 ECL / 贴图 / 动画 / 本地化 / 音频 / 脚本快捷按钮；
@@ -82,6 +82,7 @@ uv run th06nc-extractor config set game_dir "D:\Games\TH06NC" parse_ecl true
 | `--thecl FILE` | 指定 `thecl.exe` 路径；留空使用随包版本 / `THECL_PATH` / `PATH` |
 | `--thecl-map FILE` | 指定 thecl 使用的 eclmap；留空自动生成内置 TH06 名称表 |
 | `--bgm / --no-bgm` | 启用 / 禁用 BGM `.opus` 解密为可播放 `.ogg` |
+| `--embed-bgm-loop-points / --no-embed-bgm-loop-points` | 可选：把 `.pos` 循环点写入 Ogg Opus 的 `LOOPSTART` / `LOOPEND` 注释（默认关闭） |
 | `--textures / --no-textures` | 启用 / 禁用 DDS 转 PNG |
 | `--skip-existing-textures / --no-skip-existing-textures` | 启用 / 禁用跳过已有 PNG |
 | `--ffmpeg FILE` | 指定 FFmpeg 路径（仅极少数非原生支持的 DDS 格式兜底） |
@@ -243,9 +244,20 @@ uv run th06nc-extractor diff --old ... --new ... --packages th06ST,th06TL --incl
 2. 按固定记录拆分出 Opus 数据包，按 TOC 计算每包采样数（20 ms = 960 采样）；
 3. 生成 `OpusHead` / `OpusTags` 和标准 Ogg 页面（CRC32 按 Ogg 规范计算，一个音频包一页，末页带 EOS），写入 `audio-ogg/<目录>/<同名>.ogg`；
 4. 如果文件本身就是标准 `OggS` 文件，则原样复制为 `.ogg`；
-5. 在 `reports/audio.json` 记录每个文件的包数、时长与状态。
+5. 在 `reports/audio.json` 记录每个文件的包数、时长、状态，以及可选的循环点信息。
 
 解密后的 `.ogg` 可直接用 foobar2000、ffmpeg、VLC 等播放。用 ffmpeg 校验 1.0.6 与 1.0.8 两个版本各有 36 个 BGM 文件（bgm 18 + bgm2 18），全部可以正常解码。
+
+### 可选：写入循环点
+
+新典的循环点保存在 `th06MD.dat` 里的 `.pos` 文件中（8 字节，两个 little-endian `uint32`，按 44.1 kHz 采样帧记循环起止；`bgm/` 曲目用 `th06_xx.pos`，`bgm2/` 用 `th06_xxo.pos`）。默认不写入 Ogg；开启 `--embed-bgm-loop-points`（或配置 `embed_bgm_loop_points = true`，或 GUI 勾选“写入 BGM 循环点”）后：
+
+- 需要本次同时解包了 `th06MD.dat` 并保留了 `*.pos` 资源，否则会在警告中给出未找到循环点的数量；
+- 循环点按 `48000 / 44100` 换算成 48 kHz 采样点，写入 Ogg Opus 注释 `LOOPSTART=<n>` / `LOOPEND=<n>`，超出曲目总长的值会截断到末尾；
+- `reports/audio.json` 的每个结果会多出 `loop_start` / `loop_end` 字段，摘要包含 `loop_points_embedded` / `loop_points_missing`；
+- 对已经是标准 `OggS` 的文件仍原样复制，不改写标签。
+
+原版 / 原典的 BGM 是散装 WAV，本步骤不转码 WAV，也不会修改它们的 `.pos`；需要循环信息时可直接读取 `resources/...` 中保留的 `.pos`。
 
 ## ECL 解析与 thecl
 
@@ -340,6 +352,7 @@ uv run th06nc-extractor config set game_dir "D:\Games\TH06NC" include_patterns "
 | `use_thecl` | `true` | 调用外部 / 随包 thecl.exe 生成参考输出 |
 | `convert_bgm` | `true` | 解密 `bgm` / `bgm2` 的 `.opus` 为 `.ogg` |
 | `bgm_dirs` | `["bgm", "bgm2"]` | 要扫描的 BGM 子目录（相对 `data` 目录） |
+| `embed_bgm_loop_points` | `false` | 可选：读取 `.pos` 循环点并写入 Ogg Opus 的 `LOOPSTART` / `LOOPEND` 标签 |
 | `convert_textures` | `true` | DDS 转 PNG |
 | `skip_existing_textures` | `true` | 跳过已存在的非空 PNG |
 | `clean_output` | `false` | 运行前清空输出目录（仅限本工具创建的目录） |

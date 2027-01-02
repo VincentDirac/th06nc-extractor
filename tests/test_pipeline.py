@@ -1,12 +1,18 @@
 from __future__ import annotations
 
 import json
+import struct
 from pathlib import Path
 from threading import Event
 from typing import Any
 
 import pytest
-from helpers import EXE_RESOURCE_PATHS, RESOURCE_CONTENTS, build_pkgl
+from helpers import (
+    EXE_RESOURCE_PATHS,
+    RESOURCE_CONTENTS,
+    build_pkgl,
+    make_bgm_container,
+)
 
 from th06nc_extractor.config import AppConfig
 from th06nc_extractor.ecl import resolve_thecl
@@ -264,6 +270,53 @@ def test_pipeline_audio_only(synthetic_game, tmp_path):
     assert (output / "audio-ogg" / "bgm2" / "th06_01.ogg").is_file()
     assert not (output / "resources").exists() or not any((output / "resources").rglob("*"))
     assert _load(output / "reports" / "audio.json")["results"][0]["source"] == "bgm/th06_01.opus"
+
+
+def test_pipeline_audio_embeds_pos_loop_points(tmp_path):
+    game = tmp_path / "game"
+    data = game / "data"
+    for folder in ("bgm", "bgm2"):
+        (data / folder).mkdir(parents=True)
+        (data / folder / "th06_01.opus").write_bytes(make_bgm_container(4))
+    build_pkgl(
+        data / "th06MD.dat",
+        {
+            "th06_01.pos": struct.pack("<II", 441, 882),
+            "th06_01o.pos": struct.pack("<II", 882, 1323),
+        },
+    )
+    (game / "th06nc.exe").write_bytes(b"MZ\x90\x00")
+    output = tmp_path / "out-loop"
+    config = AppConfig(
+        game_dir=str(game),
+        output_dir=str(output),
+        collect_exe_resources=False,
+        decode_msgpack=False,
+        localization_tables=False,
+        parse_ecl=False,
+        use_thecl=False,
+        convert_bgm=True,
+        embed_bgm_loop_points=True,
+        convert_textures=False,
+    ).validate()
+    summary = run_pipeline(config)
+
+    assert summary["status"] == "ok", summary.get("issues")
+    audio = summary["steps"]["audio"]
+    assert audio["total"] == 2
+    assert audio["loop_points_enabled"] is True
+    assert audio["loop_points_embedded"] == 2
+    assert audio["loop_points_missing"] == 0
+    report = _load(output / "reports" / "audio.json")
+    by_source = {item["source"]: item for item in report["results"]}
+    assert by_source["bgm/th06_01.opus"]["loop_start"] == 480
+    assert by_source["bgm/th06_01.opus"]["loop_end"] == 960
+    assert by_source["bgm2/th06_01.opus"]["loop_start"] == 960
+    assert by_source["bgm2/th06_01.opus"]["loop_end"] == 1440
+    bgm_ogg = (output / "audio-ogg" / "bgm" / "th06_01.ogg").read_bytes()
+    bgm2_ogg = (output / "audio-ogg" / "bgm2" / "th06_01.ogg").read_bytes()
+    assert b"LOOPSTART=480" in bgm_ogg and b"LOOPEND=960" in bgm_ogg
+    assert b"LOOPSTART=960" in bgm2_ogg and b"LOOPEND=1440" in bgm2_ogg
 
 
 def test_pipeline_no_matching_resource_is_reported(synthetic_game, tmp_path):

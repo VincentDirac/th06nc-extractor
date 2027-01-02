@@ -8,12 +8,15 @@ from helpers import make_bgm_container
 
 from th06nc_extractor.audio import (
     build_ogg_opus,
+    build_opus_tags,
     decode_bgm_file,
     decode_bgm_opus,
     extract_bgm_packets,
     looks_like_bgm_container,
     ogg_crc32,
     opus_packet_samples,
+    parse_pos_bytes,
+    pos_to_opus_samples,
 )
 
 
@@ -93,6 +96,49 @@ def test_build_ogg_opus_structure():
 
     ogg_again, _, _ = decode_bgm_opus(make_bgm_container(2), serial=1234)
     assert ogg_again == ogg
+
+
+def test_pos_loop_points_are_embedded_in_opus_tags(tmp_path):
+    assert parse_pos_bytes(struct.pack("<II", 441, 882)) == (441, 882)
+    assert pos_to_opus_samples(44100) == 48000
+    with pytest.raises(ValueError):
+        parse_pos_bytes(b"\x00" * 7)
+    with pytest.raises(ValueError):
+        parse_pos_bytes(struct.pack("<II", 20, 10))
+
+    source = tmp_path / "th06_01.opus"
+    source.write_bytes(make_bgm_container(4))
+    destination = tmp_path / "looped.ogg"
+    result = decode_bgm_file(source, destination, loop_points=(441, 882))
+    assert result.ok, result.error
+    assert (result.loop_start, result.loop_end) == (480, 960)
+    raw = destination.read_bytes()
+    assert b"LOOPSTART=480" in raw
+    assert b"LOOPEND=960" in raw
+    pages = _parse_pages(raw)
+    tags = pages[1]["payload"]
+    assert tags.startswith(b"OpusTags")
+    vendor_len = struct.unpack_from("<I", tags, 8)[0]
+    cursor = 12 + vendor_len
+    comment_count = struct.unpack_from("<I", tags, cursor)[0]
+    cursor += 4
+    comments = []
+    for _ in range(comment_count):
+        length = struct.unpack_from("<I", tags, cursor)[0]
+        cursor += 4
+        comments.append(tags[cursor : cursor + length].decode("ascii"))
+        cursor += length
+    assert comments == ["LOOPSTART=480", "LOOPEND=960"]
+
+    # Out-of-range loop end points are clamped to total samples (4 * 960).
+    clamped, samples, _ = build_ogg_opus(
+        extract_bgm_packets(make_bgm_container(2)), loop_points=(441, 999_999)
+    )
+    assert samples == 1920
+    assert b"LOOPSTART=480" in clamped and b"LOOPEND=1920" in clamped
+    plain, _, _ = build_ogg_opus(extract_bgm_packets(make_bgm_container(2)))
+    assert b"LOOPSTART=" not in plain
+    assert build_opus_tags().startswith(b"OpusTags")
 
 
 def test_decode_bgm_file_and_errors(tmp_path):

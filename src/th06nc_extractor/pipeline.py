@@ -14,7 +14,7 @@ from threading import Event
 from typing import Any
 
 from . import __version__
-from .audio import decode_bgm_file
+from .audio import decode_bgm_file, read_pos_file
 from .audit import run_audit
 from .config import AppConfig
 from .discovery import EDITION_CLASSIC, GameFiles, discover_game
@@ -726,11 +726,21 @@ def run_pipeline(
                     ):
                         continue
                     audio_entries.append((folder, source_path))
+        loop_enabled = bool(config.embed_bgm_loop_points)
+        pos_index: dict[str, Path] = {}
+        if loop_enabled:
+            for _package, _package_relative, relative in iter_package_resources(
+                resources_dir, config.layout, ".pos"
+            ):
+                pos_path = resources_dir / relative
+                pos_index.setdefault(pos_path.name.casefold(), pos_path)
         reporter.stage_start("audio", f"共 {len(audio_entries)} 个 .opus 音频文件")
         audio_results: list[dict[str, object]] = []
         audio_converted = 0
         audio_skipped = 0
         audio_failed = 0
+        loop_embedded = 0
+        loop_missing = 0
         audio_folders: list[str] = []
         for index, (folder, source_path) in enumerate(audio_entries, start=1):
             _check_cancel(cancel_event)
@@ -739,7 +749,30 @@ def run_pipeline(
             destination = (
                 output_dir / "audio-ogg" / folder / f"{source_path.stem}.ogg"
             )
-            audio_result = decode_bgm_file(source_path, destination)
+            loop_points: tuple[int, int] | None = None
+            if loop_enabled:
+                stem = source_path.stem.casefold()
+                candidates = (
+                    (f"{stem}o.pos", f"{stem}.pos")
+                    if folder.casefold() == "bgm2"
+                    else (f"{stem}.pos",)
+                )
+                pos_path = next(
+                    (pos_index[name] for name in candidates if name in pos_index),
+                    None,
+                )
+                if pos_path is None:
+                    loop_missing += 1
+                else:
+                    try:
+                        loop_points = read_pos_file(pos_path)
+                    except (OSError, ValueError) as error:
+                        warnings.append(
+                            f"读取 BGM 循环点失败 {pos_path.name}: {error}"
+                        )
+            audio_result = decode_bgm_file(
+                source_path, destination, loop_points=loop_points
+            )
             result_dict = audio_result.to_dict()
             result_dict["source"] = f"{folder}/{source_path.name}"
             result_dict["output"] = destination.relative_to(output_dir).as_posix()
@@ -749,10 +782,18 @@ def run_pipeline(
                     audio_skipped += 1
                 else:
                     audio_converted += 1
+                when = (
+                    f"（{audio_result.packets} 包，{audio_result.duration_seconds:.1f} 秒）"
+                )
+                if audio_result.loop_start is not None and audio_result.loop_end is not None:
+                    loop_embedded += 1
+                    when += (
+                        f"，循环点 {audio_result.loop_start}–{audio_result.loop_end}"
+                    )
                 detail = (
                     f"解密 {label} -> "
                     f"{destination.relative_to(output_dir).as_posix()}"
-                    f"（{audio_result.packets} 包，{audio_result.duration_seconds:.1f} 秒）"
+                    f"{when}"
                 )
             else:
                 audio_failed += 1
@@ -760,6 +801,11 @@ def run_pipeline(
             audio_results.append(result_dict)
             reporter.stage_progress(
                 "audio", index, len(audio_entries), detail, log=False
+            )
+        if loop_enabled and loop_missing:
+            warnings.append(
+                f"BGM 循环点：{loop_missing} 个 .opus 未找到匹配的 .pos"
+                "（需解包 th06MD.dat 且包含 *.pos 资源）"
             )
         if audio_failed:
             issues.append(f"{audio_failed} 个 BGM .opus 音频解密失败")
@@ -778,6 +824,9 @@ def run_pipeline(
             "skipped": audio_skipped,
             "failed": audio_failed,
             "folders": audio_folders,
+            "loop_points_enabled": loop_enabled,
+            "loop_points_embedded": loop_embedded,
+            "loop_points_missing": loop_missing,
         }
         audio_report = dict(audio_summary)
         audio_report.update(

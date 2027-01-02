@@ -2174,6 +2174,7 @@ class ExtractorApp:
         self.var_parse_ecl = tk.BooleanVar()
         self.var_use_thecl = tk.BooleanVar()
         self.var_bgm = tk.BooleanVar()
+        self.var_loop = tk.BooleanVar()
         self.var_textures = tk.BooleanVar()
         self.var_skip_existing = tk.BooleanVar()
         self.var_clean = tk.BooleanVar()
@@ -2220,6 +2221,7 @@ class ExtractorApp:
             (self.var_parse_ecl, "解析 ECL 脚本（反汇编 + JSON）"),
             (self.var_use_thecl, "调用 thecl.exe 生成参考输出"),
             (self.var_bgm, "解密 BGM（.opus 转可播放 .ogg）"),
+            (self.var_loop, "写入 BGM 循环点（.pos → Ogg 标签）"),
             (self.var_textures, "DDS 贴图转换为 PNG"),
             (self.var_skip_existing, "跳过已存在的 PNG"),
             (self.var_clean, "运行前清空输出目录（本工具创建的）"),
@@ -2412,6 +2414,7 @@ class ExtractorApp:
         self.var_parse_ecl.set(config.parse_ecl)
         self.var_use_thecl.set(config.use_thecl)
         self.var_bgm.set(config.convert_bgm)
+        self.var_loop.set(config.embed_bgm_loop_points)
         self.var_textures.set(config.convert_textures)
         self.var_skip_existing.set(config.skip_existing_textures)
         self.var_clean.set(config.clean_output)
@@ -2433,6 +2436,7 @@ class ExtractorApp:
         config.parse_ecl = bool(self.var_parse_ecl.get())
         config.use_thecl = bool(self.var_use_thecl.get())
         config.convert_bgm = bool(self.var_bgm.get())
+        config.embed_bgm_loop_points = bool(self.var_loop.get())
         config.convert_textures = bool(self.var_textures.get())
         config.skip_existing_textures = bool(self.var_skip_existing.get())
         config.clean_output = bool(self.var_clean.get())

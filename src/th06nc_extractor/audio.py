@@ -22,6 +22,10 @@ BGM_MAX_PACKET = 480
 SAMPLE_RATE = 48000
 CHANNELS = 2
 PRE_SKIP = 312
+# `.pos` files store loop points as 44.1 kHz frame indices (matching the
+# original TH06 WAV BGM); Ogg Opus granule positions use 48 kHz samples.
+POS_SAMPLE_RATE = 44100
+POS_SIZE = 8
 
 
 @dataclass
@@ -33,9 +37,63 @@ class AudioResult:
     packets: int = 0
     duration_seconds: float = 0.0
     error: str = ""
+    loop_start: int | None = None
+    loop_end: int | None = None
 
     def to_dict(self) -> dict[str, object]:
         return asdict(self)
+
+
+def parse_pos_bytes(data: bytes) -> tuple[int, int]:
+    """Parse a 8-byte TH06 ``.pos`` file into ``(loop_start, loop_end)``."""
+    if len(data) != POS_SIZE:
+        raise ValueError(f".pos 文件长度应为 {POS_SIZE} 字节，实际为 {len(data)} 字节")
+    start, end = struct.unpack("<II", data)
+    if start >= end:
+        raise ValueError(f".pos 循环点无效：起点 {start} >= 终点 {end}")
+    return start, end
+
+
+def read_pos_file(path: Path) -> tuple[int, int]:
+    return parse_pos_bytes(path.read_bytes())
+
+
+def pos_to_opus_samples(value: int) -> int:
+    """Convert a 44.1 kHz `.pos` frame index to a 48 kHz Opus sample index."""
+    return round(value * SAMPLE_RATE / POS_SAMPLE_RATE)
+
+
+def _scaled_loop_points(
+    loop_points: tuple[int, int] | None, total_samples: int
+) -> tuple[int, int] | None:
+    if loop_points is None:
+        return None
+    start = min(max(pos_to_opus_samples(loop_points[0]), 0), total_samples)
+    end = min(max(pos_to_opus_samples(loop_points[1]), 0), total_samples)
+    if start >= end:
+        return None
+    return start, end
+
+
+def build_opus_tags(
+    loop_start: int | None = None, loop_end: int | None = None
+) -> bytes:
+    """Build an OpusTags header, optionally embedding LOOPSTART/LOOPEND."""
+    vendor = b"th06nc-extractor"
+    comments: list[bytes] = []
+    if loop_start is not None and loop_end is not None and loop_start < loop_end:
+        comments = [
+            f"LOOPSTART={loop_start}".encode("ascii"),
+            f"LOOPEND={loop_end}".encode("ascii"),
+        ]
+    payload = bytearray(b"OpusTags")
+    payload.extend(struct.pack("<I", len(vendor)))
+    payload.extend(vendor)
+    payload.extend(struct.pack("<I", len(comments)))
+    for comment in comments:
+        payload.extend(struct.pack("<I", len(comment)))
+        payload.extend(comment)
+    return bytes(payload)
 
 
 def _make_crc_table() -> tuple[int, ...]:
@@ -162,17 +220,29 @@ def extract_bgm_packets(data: bytes) -> list[bytes]:
     return packets
 
 
-def build_ogg_opus(packets: list[bytes], serial: int = 1) -> tuple[bytes, int, float]:
+def build_ogg_opus(
+    packets: list[bytes],
+    serial: int = 1,
+    *,
+    loop_points: tuple[int, int] | None = None,
+) -> tuple[bytes, int, float]:
     """Wrap Opus packets into a standard Ogg Opus stream.
 
-    Returns ``(ogg_bytes, total_samples, duration_seconds)``.
+    Returns ``(ogg_bytes, total_samples, duration_seconds)``.  When
+    *loop_points* (44.1 kHz frame indices from a ``.pos`` file) are given they
+    are converted to 48 kHz samples and embedded as LOOPSTART / LOOPEND comments.
     """
     if not packets:
         raise ValueError("没有可写入的 Opus 数据包")
+    total_samples = sum(opus_packet_samples(packet) for packet in packets)
+    loop = _scaled_loop_points(loop_points, total_samples)
+    if loop is None:
+        opus_tags = build_opus_tags()
+    else:
+        opus_tags = build_opus_tags(loop[0], loop[1])
     opus_head = b"OpusHead" + struct.pack(
         "<BBHIhB", 1, CHANNELS, PRE_SKIP, SAMPLE_RATE, 0, 0
     )
-    opus_tags = b"OpusTags" + struct.pack("<II", 0, 0)
 
     stream = bytearray()
     stream.extend(
@@ -193,15 +263,27 @@ def build_ogg_opus(packets: list[bytes], serial: int = 1) -> tuple[bytes, int, f
             )
         )
         sequence += 1
-    return bytes(stream), granule, granule / SAMPLE_RATE
+    return bytes(stream), total_samples, total_samples / SAMPLE_RATE
 
 
-def decode_bgm_opus(data: bytes, serial: int = 1) -> tuple[bytes, int, float]:
+def decode_bgm_opus(
+    data: bytes,
+    serial: int = 1,
+    *,
+    loop_points: tuple[int, int] | None = None,
+) -> tuple[bytes, int, float]:
     """Convert TH06NC BGM container bytes to an Ogg Opus byte string."""
-    return build_ogg_opus(extract_bgm_packets(data), serial=serial)
+    return build_ogg_opus(
+        extract_bgm_packets(data), serial=serial, loop_points=loop_points
+    )
 
 
-def decode_bgm_file(source: Path, destination: Path) -> AudioResult:
+def decode_bgm_file(
+    source: Path,
+    destination: Path,
+    *,
+    loop_points: tuple[int, int] | None = None,
+) -> AudioResult:
     """Decode one BGM file; existing standard Ogg Opus files are copied as-is."""
     source_text = str(source)
     output_text = str(destination)
@@ -211,6 +293,7 @@ def decode_bgm_file(source: Path, destination: Path) -> AudioResult:
         return AudioResult(source_text, output_text, False, error=f"读取失败: {error}")
     if not data:
         return AudioResult(source_text, output_text, False, error="音频文件为空")
+    embedded_loop: tuple[int, int] | None = None
     try:
         if data[:4] == b"OggS":
             ogg = data
@@ -222,7 +305,10 @@ def decode_bgm_file(source: Path, destination: Path) -> AudioResult:
             if serial == 0:
                 serial = 1
             packets_list = extract_bgm_packets(data)
-            ogg, _samples, duration = build_ogg_opus(packets_list, serial=serial)
+            ogg, samples, duration = build_ogg_opus(
+                packets_list, serial=serial, loop_points=loop_points
+            )
+            embedded_loop = _scaled_loop_points(loop_points, samples)
             decoder = "th06nc-bgm"
             packets = len(packets_list)
         destination.parent.mkdir(parents=True, exist_ok=True)
@@ -244,4 +330,6 @@ def decode_bgm_file(source: Path, destination: Path) -> AudioResult:
         decoder=decoder,
         packets=packets,
         duration_seconds=round(duration, 3),
+        loop_start=embedded_loop[0] if embedded_loop else None,
+        loop_end=embedded_loop[1] if embedded_loop else None,
     )
