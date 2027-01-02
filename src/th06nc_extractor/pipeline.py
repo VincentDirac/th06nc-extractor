@@ -7,6 +7,7 @@ import os
 import shutil
 import time
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -31,7 +32,14 @@ from .localization import process_localization
 from .msgpack_codec import decode_file
 from .pkgl import extract_package
 from .resources import resource_selected
-from .textures import TextureResult, convert_dds, resolve_ffmpeg
+from .textures import (
+    TextureMemoryBudget,
+    TextureResult,
+    convert_dds,
+    estimate_texture_memory,
+    resolve_ffmpeg,
+    resolve_texture_workers,
+)
 
 OUTPUT_MARKER = ".th06nc-output"
 STAGE_WEIGHTS: dict[str, int] = {
@@ -846,18 +854,20 @@ def run_pipeline(
         texture_entries = iter_package_resources(
             resources_dir, config.layout, ".dds"
         )
-        reporter.stage_start("textures", f"共 {len(texture_entries)} 个 DDS")
+        total_textures = len(texture_entries)
+        reporter.stage_start("textures", f"共 {total_textures} 个 DDS")
         ffmpeg = resolve_ffmpeg(config.ffmpeg_path)
-        results: list[dict[str, object]] = []
+        workers = resolve_texture_workers(config.texture_workers)
+        results: list[dict[str, object]] = [{} for _ in range(total_textures)]
+        labels: list[str] = [""] * total_textures
+        pending: list[tuple[int, Path, Path]] = []
         converted = 0
         skipped = 0
         failed = 0
+        done = 0
         failure_examples: list[str] = []
-        for index, (package, package_relative, relative) in enumerate(
-            texture_entries, start=1
-        ):
-            _check_cancel(cancel_event)
-            source_path = resources_dir / relative
+        for index, (package, package_relative, relative) in enumerate(texture_entries):
+            labels[index] = f"{package}/{package_relative.as_posix()}"
             destination = (
                 textures_dir / package / package_relative.with_suffix(".png")
             )
@@ -867,7 +877,8 @@ def run_pipeline(
                 and destination.stat().st_size > 0
             ):
                 skipped += 1
-                result_dict: dict[str, object] = {
+                done += 1
+                results[index] = {
                     "source": relative.as_posix(),
                     "output": destination.relative_to(output_dir).as_posix(),
                     "ok": True,
@@ -875,37 +886,89 @@ def run_pipeline(
                     "error": "",
                 }
             else:
-                result: TextureResult = convert_dds(
+                pending.append((index, relative, destination))
+
+        def convert_one(
+            task: tuple[int, Path, Path],
+            budget: TextureMemoryBudget | None = None,
+        ) -> tuple[int, dict[str, object]]:
+            index, relative, destination = task
+            source_path = resources_dir / relative
+            result: TextureResult
+            if budget is None:
+                result = convert_dds(
                     source_path,
                     destination,
                     ffmpeg,
                     ffmpeg_configured=config.ffmpeg_path,
                 )
-                result_dict = result.to_dict()
-                result_dict["source"] = relative.as_posix()
-                result_dict["output"] = destination.relative_to(output_dir).as_posix()
-                if result.ok:
-                    converted += 1
-                else:
-                    failed += 1
-                    if len(failure_examples) < 5:
-                        failure_examples.append(
-                            f"{relative.as_posix()}: {result.error}"
-                        )
-            results.append(result_dict)
+            else:
+                reserved = budget.acquire(estimate_texture_memory(source_path))
+                try:
+                    result = convert_dds(
+                        source_path,
+                        destination,
+                        ffmpeg,
+                        ffmpeg_configured=config.ffmpeg_path,
+                    )
+                finally:
+                    budget.release(reserved)
+            payload = result.to_dict()
+            payload["source"] = relative.as_posix()
+            payload["output"] = destination.relative_to(output_dir).as_posix()
+            return index, payload
+
+        def record(index: int, payload: dict[str, object]) -> None:
+            nonlocal converted, failed, done
+            results[index] = payload
+            done += 1
+            if payload.get("ok"):
+                converted += 1
+            else:
+                failed += 1
+                if len(failure_examples) < 5:
+                    failure_examples.append(
+                        f"{payload['source']}: {payload.get('error', '')}"
+                    )
             reporter.stage_progress(
                 "textures",
-                index,
-                len(texture_entries),
-                f"转换贴图 {index}/{len(texture_entries)}：{package}/{package_relative.as_posix()}",
+                done,
+                total_textures,
+                f"转换贴图 {done}/{total_textures}：{labels[index]}",
             )
+
+        effective_workers = min(workers, len(pending)) if pending else 1
+        if effective_workers > 1:
+            budget = TextureMemoryBudget()
+            with ThreadPoolExecutor(
+                max_workers=effective_workers, thread_name_prefix="th06nc-png"
+            ) as executor:
+                futures = [
+                    executor.submit(convert_one, task, budget) for task in pending
+                ]
+                try:
+                    for future in as_completed(futures):
+                        _check_cancel(cancel_event)
+                        index, payload = future.result()
+                        record(index, payload)
+                except BaseException:
+                    for future in futures:
+                        future.cancel()
+                    raise
+        else:
+            for task in pending:
+                _check_cancel(cancel_event)
+                index, payload = convert_one(task)
+                record(index, payload)
+
         succeeded = converted + skipped
         texture_summary = {
-            "total": len(texture_entries),
+            "total": total_textures,
             "converted": converted,
             "skipped": skipped,
             "succeeded": succeeded,
             "failed": failed,
+            "workers": workers,
             "ffmpeg": str(ffmpeg) if ffmpeg else None,
         }
         if failed:
@@ -926,8 +989,8 @@ def run_pipeline(
         for example in failure_examples:
             reporter.stage_progress(
                 "textures",
-                len(texture_entries),
-                len(texture_entries),
+                total_textures,
+                total_textures,
                 f"  失败示例：{example}",
                 log=True,
             )

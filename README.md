@@ -39,7 +39,7 @@ uv run th06nc-extractor run --game "D:\Games\TH06NC" --output "D:\Games\TH06NC-e
 
 1. 选择游戏目录，界面会立即显示识别到的版本（新典 / 原典）、EXE、数据目录和资源包数量。
 2. 需要时修改输出目录；留空则输出到游戏目录旁的 `<游戏目录名>-extracted`。
-3. 在“处理选项”中勾选需要的步骤：解包、EXE 资源清单、MessagePack 解码、本地化对照表、ECL 解析、调用 `thecl.exe`、BGM 解密、写入 BGM 循环点（`.pos` → Ogg 标签）、DDS 转 PNG、跳过已有 PNG、运行前清理输出。
+3. 在“处理选项”中勾选需要的步骤：解包、EXE 资源清单、MessagePack 解码、本地化对照表、ECL 解析、调用 `thecl.exe`、BGM 解密、写入 BGM 循环点（`.pos` → Ogg 标签）、DDS 转 PNG、跳过已有 PNG、运行前清理输出。右侧“贴图线程”选择 DDS→PNG 的并行度，默认“自动（最多 3 线程）”，选 `1` 可关闭多线程。
 4. 点击“按需选择…”可以打开资源选择对话框：
    - 列出每个资源包以及“筛选匹配 / 包内资源”数量，点击行切换勾选；
    - 输入通配符筛选，支持 `*.ecl`、`ecldata1.ecl`、`!*.dds` 等，也提供 ECL / 贴图 / 动画 / 本地化 / 音频 / 脚本快捷按钮；
@@ -85,6 +85,7 @@ uv run th06nc-extractor config set game_dir "D:\Games\TH06NC" parse_ecl true
 | `--embed-bgm-loop-points / --no-embed-bgm-loop-points` | 可选：把 `.pos` 循环点写入 Ogg Opus 的 `LOOPSTART` / `LOOPEND` 注释（默认关闭） |
 | `--textures / --no-textures` | 启用 / 禁用 DDS 转 PNG |
 | `--skip-existing-textures / --no-skip-existing-textures` | 启用 / 禁用跳过已有 PNG |
+| `--texture-workers N` | DDS→PNG 线程数：`0` 自动（默认，最多 3），`1` 关闭多线程串行 |
 | `--ffmpeg FILE` | 指定 FFmpeg 路径（仅极少数非原生支持的 DDS 格式兜底） |
 | `--clean-output` | 运行前清空由本工具创建的输出目录 |
 | `--dry-run` | 只检查路径与步骤，不写文件 |
@@ -321,6 +322,10 @@ DDS 转 PNG 默认完全原生完成：
 
 因此这两个版本**一次都不会调用 FFmpeg**。FFmpeg 仅作为极少数其他 DDS 格式（包括原生未覆盖的格式或本地解码失败的极端情况）的兜底，不会被一起打进可执行文件，按 `ffmpeg_path` / `FFMPEG_BINARY` / `PATH` 自动查找；找不到时，原生支持的格式仍然正常转换，其他格式会在 `reports/textures.json` 中给出错误。如果你的资源只包含上述格式，可以完全忽略 FFmpeg。
 
+### 转换耗时与多线程
+
+新典的 1225 张 DDS 总计约 64 亿像素（含 15 张 8192×8192、147 张 4096×4096，几乎全是 BC7），全量转换单线程约 11 分钟，这是数据规模导致的，不是卡顿；其中单张 8192×8192 解码约 2.6 秒、PNG 编码约 3 秒。`texture_workers` 默认 `0` 表示自动：按 CPU 取 `min(3, max(1, CPU//2))`，最多 3 线程，并限制约 1 GiB 的解码内存预算（8192×8192 单张估算约 805 MiB，会独占预算，避免多张大图同时解码爆内存）。由于 BC7 解码受 GIL 限制，加速主要来自并行的 PNG 编码，实测约 1.2–1.4×；担心影响系统时可设 `texture_workers = 1` / `--texture-workers 1` 关闭多线程。更省时的做法是按需提取：用 `--include "*.dds"` 配合具体资源名，或在 GUI 里只选需要的贴图，或用 `--no-textures` 跳过转换。
+
 ## 配置
 
 配置文件默认位于用户配置目录（Windows 下为 `%APPDATA%\th06nc-extractor\config.toml`），环境变量 `TH06NC_CONFIG` 可以覆盖路径。
@@ -355,6 +360,7 @@ uv run th06nc-extractor config set game_dir "D:\Games\TH06NC" include_patterns "
 | `embed_bgm_loop_points` | `false` | 可选：读取 `.pos` 循环点并写入 Ogg Opus 的 `LOOPSTART` / `LOOPEND` 标签 |
 | `convert_textures` | `true` | DDS 转 PNG |
 | `skip_existing_textures` | `true` | 跳过已存在的非空 PNG |
+| `texture_workers` | `0` | DDS→PNG 线程数：`0` 自动（最多 3），`1` 关闭多线程，`2`–`16` 指定线程数 |
 | `clean_output` | `false` | 运行前清空输出目录（仅限本工具创建的目录） |
 | `ffmpeg_path` | `""` | FFmpeg 路径；留空自动查找 |
 | `thecl_path` | `""` | thecl.exe 路径；留空优先使用随包版本 |

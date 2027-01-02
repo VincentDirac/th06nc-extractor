@@ -178,3 +178,46 @@ def test_decode_image_bytes_dds_and_png(tmp_path):
     png = decode_image_bytes(buffer.getvalue(), ".png")
     assert png.size == (3, 2)
     assert png.getpixel((1, 1)) == (0, 255, 0, 255)
+
+
+def test_resolve_texture_workers(monkeypatch):
+    from th06nc_extractor import textures
+
+    assert textures.resolve_texture_workers(1) == 1
+    assert textures.resolve_texture_workers(4) == 4
+    monkeypatch.setattr(textures.os, "cpu_count", lambda: 16)
+    assert textures.resolve_texture_workers(0) == 3
+    monkeypatch.setattr(textures.os, "cpu_count", lambda: 4)
+    assert textures.resolve_texture_workers(0) == 2
+    monkeypatch.setattr(textures.os, "cpu_count", lambda: 2)
+    assert textures.resolve_texture_workers(0) == 1
+    monkeypatch.setattr(textures.os, "cpu_count", lambda: 1)
+    assert textures.resolve_texture_workers(0) == 1
+
+
+def test_texture_memory_estimate_and_budget(tmp_path):
+    from helpers import make_dds_bgra
+
+    from th06nc_extractor.textures import (
+        TEXTURE_BYTES_PER_PIXEL,
+        TEXTURE_MEMORY_BUDGET,
+        TextureMemoryBudget,
+        estimate_texture_memory,
+    )
+
+    source = tmp_path / "ui.dds"
+    source.write_bytes(make_dds_bgra(6, 5))
+    assert estimate_texture_memory(source) == 6 * 5 * TEXTURE_BYTES_PER_PIXEL
+    assert estimate_texture_memory(tmp_path / "missing.dds") == TEXTURE_MEMORY_BUDGET
+    (tmp_path / "garbage.dds").write_bytes(b"not a dds")
+    assert estimate_texture_memory(tmp_path / "garbage.dds") == TEXTURE_MEMORY_BUDGET
+
+    budget = TextureMemoryBudget(budget=10)
+    reserved = budget.acquire(6)
+    assert reserved == 6
+    budget.release(reserved)
+    # Requests larger than the whole budget are clamped so one huge texture
+    # can still run alone without deadlocking the pool.
+    reserved = budget.acquire(999)
+    assert reserved == 10
+    budget.release(reserved)

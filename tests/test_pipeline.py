@@ -12,6 +12,7 @@ from helpers import (
     RESOURCE_CONTENTS,
     build_pkgl,
     make_bgm_container,
+    make_dds_bc1,
 )
 
 from th06nc_extractor.config import AppConfig
@@ -420,3 +421,46 @@ def test_iter_package_resources_layouts(tmp_path):
     found = iter_package_resources(package, "package", ".ecl")
     assert [(pkg, rel.as_posix()) for pkg, rel, _ in found] == [("pkg", "ecl/a.ecl")]
     assert iter_package_resources(tmp_path / "missing", "category", ".ecl") == []
+
+
+def test_pipeline_texture_workers_parallel_and_serial(tmp_path):
+    game_dir = tmp_path / "multi-game"
+    data_dir = game_dir / "data"
+    data_dir.mkdir(parents=True)
+    resources = {f"textures/t{index}.dds": make_dds_bc1() for index in range(6)}
+    build_pkgl(data_dir / "th06CM.dat", resources)
+    (game_dir / "th06nc.exe").write_bytes(b"MZ")
+    for workers in (3, 1):
+        output = tmp_path / f"out-workers-{workers}"
+        config = AppConfig(
+            game_dir=str(game_dir),
+            output_dir=str(output),
+            collect_exe_resources=False,
+            decode_msgpack=False,
+            localization_tables=False,
+            parse_ecl=False,
+            use_thecl=False,
+            convert_bgm=False,
+            convert_textures=True,
+            skip_existing_textures=False,
+            texture_workers=workers,
+            clean_output=False,
+        ).validate()
+        summary = run_pipeline(config)
+        assert summary["status"] == "ok", summary.get("issues")
+        textures = summary["steps"]["textures"]
+        assert textures["total"] == 6
+        assert textures["converted"] == 6
+        assert textures["failed"] == 0
+        assert textures["workers"] == workers
+        report = _load(output / "reports" / "textures.json")
+        assert report["workers"] == workers
+        assert len(report["results"]) == 6
+        assert all(item["ok"] for item in report["results"])
+        assert [item["source"] for item in report["results"]] == [
+            f"textures/th06CM/textures/t{index}.dds" for index in range(6)
+        ]
+        for index in range(6):
+            assert (
+                output / "textures-png" / "th06CM" / "textures" / f"t{index}.png"
+            ).is_file()

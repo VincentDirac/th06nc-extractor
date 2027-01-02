@@ -156,6 +156,8 @@ def _apply_run_overrides(config: AppConfig, args: argparse.Namespace) -> AppConf
         value = getattr(args, field_name, None)
         if value is not None:
             setattr(config, field_name, value)
+    if getattr(args, "texture_workers", None) is not None:
+        config.texture_workers = args.texture_workers
     if getattr(args, "packages", None) is not None:
         config.packages = [
             item.strip()
@@ -218,6 +220,7 @@ def _build_parser() -> argparse.ArgumentParser:
     run.add_argument("--embed-bgm-loop-points", dest="embed_bgm_loop_points", action=argparse.BooleanOptionalAction, default=None, help="可选：把 .pos 循环点写入输出 Ogg Opus（LOOPSTART/LOOPEND，换算为 48 kHz 采样点）")
     run.add_argument("--textures", dest="convert_textures", action=argparse.BooleanOptionalAction, default=None, help="启用/禁用 DDS 转 PNG")
     run.add_argument("--skip-existing-textures", action=argparse.BooleanOptionalAction, default=None, help="启用/禁用跳过已有 PNG")
+    run.add_argument("--texture-workers", dest="texture_workers", type=int, metavar="N", help="贴图转换线程数：0=自动（默认，最多 3），1=串行关闭多线程")
     run.add_argument("--clean-output", action=argparse.BooleanOptionalAction, default=None, help="运行前清空输出目录（仅限本工具创建的目录）")
     run.add_argument("--dry-run", action="store_true", help="只检查路径和计划，不写文件")
     run.add_argument("--json", action="store_true", help="以 JSON 输出结果")

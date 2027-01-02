@@ -13,6 +13,7 @@ import shutil
 import struct
 import subprocess
 import sys
+import threading
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
@@ -265,6 +266,68 @@ def _save_png_atomic(image: Image.Image, destination: Path) -> None:
     finally:
         if temporary.exists():
             temporary.unlink(missing_ok=True)
+
+
+AUTO_TEXTURE_WORKERS_MAX = 3
+TEXTURE_MEMORY_BUDGET = 1024 * 1024 * 1024  # 1 GiB of estimated decode memory
+TEXTURE_BYTES_PER_PIXEL = 12
+
+
+def resolve_texture_workers(configured: int) -> int:
+    """Resolve the texture worker count from the ``texture_workers`` option.
+
+    ``0`` chooses a conservative CPU-based value capped at 3, ``1`` forces
+    serial conversion, and any larger value is used as-is.
+    """
+    if configured >= 2:
+        return configured
+    if configured == 1:
+        return 1
+    cpus = os.cpu_count() or 1
+    return max(1, min(AUTO_TEXTURE_WORKERS_MAX, cpus // 2))
+
+
+def estimate_texture_memory(source: Path) -> int:
+    """Estimate peak memory needed to decode *source* from its DDS header.
+
+    Only the 148-byte DDS header is read. Unreadable or unsupported files are
+    treated as worst case so they never share the budget with other decodes.
+    """
+    try:
+        with source.open("rb") as stream:
+            header = stream.read(DX10_HEADER_SIZE)
+        layout = _dds_info(header)
+    except (OSError, ValueError, UnsupportedDdsFormat):
+        return TEXTURE_MEMORY_BUDGET
+    return max(1, layout.width * layout.height * TEXTURE_BYTES_PER_PIXEL)
+
+
+class TextureMemoryBudget:
+    """Limit concurrent decodes by an estimated memory budget.
+
+    BC7 decode plus RGBA conversion keeps several full-size buffers alive; one
+    8192x8192 texture alone needs several hundred MiB. Workers reserve their
+    estimate before converting and release it afterwards, so large textures do
+    not all run at once while smaller ones can still share the budget.
+    """
+
+    def __init__(self, budget: int = TEXTURE_MEMORY_BUDGET) -> None:
+        self._budget = max(1, budget)
+        self._available = self._budget
+        self._condition = threading.Condition()
+
+    def acquire(self, amount: int) -> int:
+        amount = max(1, min(amount, self._budget))
+        with self._condition:
+            while self._available < amount:
+                self._condition.wait()
+            self._available -= amount
+        return amount
+
+    def release(self, amount: int) -> None:
+        with self._condition:
+            self._available = min(self._budget, self._available + amount)
+            self._condition.notify_all()
 
 
 def _run_ffmpeg(

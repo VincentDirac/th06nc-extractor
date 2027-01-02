@@ -77,6 +77,28 @@ LAYOUT_LABELS = {
     "package": "按资源包整理",
 }
 LAYOUT_BY_LABEL = {label: key for key, label in LAYOUT_LABELS.items()}
+TEXTURE_WORKER_LABELS = {
+    0: "自动（最多 3 线程）",
+    1: "1（关闭多线程）",
+    2: "2",
+    3: "3",
+    4: "4",
+    6: "6",
+    8: "8",
+}
+TEXTURE_WORKERS_BY_LABEL = {
+    label: value for value, label in TEXTURE_WORKER_LABELS.items()
+}
+
+
+def _texture_workers_value(label: str) -> int:
+    text = label.strip()
+    if text in TEXTURE_WORKERS_BY_LABEL:
+        return TEXTURE_WORKERS_BY_LABEL[text]
+    try:
+        return int(text)
+    except ValueError:
+        return 0
 
 
 def _pick_font_family(root: tk.Misc) -> str:
@@ -2178,6 +2200,7 @@ class ExtractorApp:
         self.var_textures = tk.BooleanVar()
         self.var_skip_existing = tk.BooleanVar()
         self.var_clean = tk.BooleanVar()
+        self.texture_workers_var = tk.StringVar()
 
         scope = ttk.Frame(inner, style="Card.TFrame")
         scope.grid(row=0, column=0, sticky="ew", pady=(0, 8))
@@ -2296,11 +2319,23 @@ class ExtractorApp:
         self._lockable.extend(
             [(self.thecl_entry, "entry"), (self.thecl_browse_btn, "button")]
         )
+        ttk.Label(form, text="贴图线程", style="Card.TLabel").grid(
+            row=2, column=0, sticky="w", padx=(0, 10), pady=(6, 0)
+        )
+        self.texture_workers_combo = ttk.Combobox(
+            form,
+            textvariable=self.texture_workers_var,
+            values=list(TEXTURE_WORKER_LABELS.values()),
+            state="readonly",
+            width=21,
+        )
+        self.texture_workers_combo.grid(row=2, column=1, sticky="w", pady=(6, 0))
+        self._lockable.append((self.texture_workers_combo, "combo"))
         ttk.Label(
             form,
             text="外部工具留空自动检测（随包 thecl / PATH / THECL_PATH / FFMPEG_BINARY）；thecl 只面向原版红魔乡，NC 扩展指令以内置 ECL 解析为准。",
             style="Hint.TLabel",
-        ).grid(row=2, column=0, columnspan=5, sticky="w", pady=(5, 0))
+        ).grid(row=3, column=0, columnspan=5, sticky="w", pady=(5, 0))
         return card
 
     def _build_action_card(self, parent: tk.Misc) -> tk.Frame:
@@ -2418,6 +2453,11 @@ class ExtractorApp:
         self.var_textures.set(config.convert_textures)
         self.var_skip_existing.set(config.skip_existing_textures)
         self.var_clean.set(config.clean_output)
+        self.texture_workers_var.set(
+            TEXTURE_WORKER_LABELS.get(
+                config.texture_workers, str(config.texture_workers)
+            )
+        )
         self._update_scope_status()
 
     def _collect_config(self) -> AppConfig:
@@ -2440,6 +2480,9 @@ class ExtractorApp:
         config.convert_textures = bool(self.var_textures.get())
         config.skip_existing_textures = bool(self.var_skip_existing.get())
         config.clean_output = bool(self.var_clean.get())
+        config.texture_workers = _texture_workers_value(
+            self.texture_workers_var.get()
+        )
         return config.validate()
 
     def _save_current_config_silently(self) -> None:

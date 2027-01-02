@@ -46,6 +46,7 @@ class AppConfig:
     embed_bgm_loop_points: bool = False
     convert_textures: bool = True
     skip_existing_textures: bool = True
+    texture_workers: int = 0
     ffmpeg_path: str = ""
     thecl_path: str = ""
     thecl_map_path: str = ""
@@ -70,6 +71,9 @@ class AppConfig:
             if isinstance(current, bool):
                 if not isinstance(value, bool):
                     raise ConfigError(f"配置项 {key} 必须是布尔值")
+            elif isinstance(current, int):
+                if isinstance(value, bool) or not isinstance(value, int):
+                    raise ConfigError(f"配置项 {key} 必须是整数")
             elif isinstance(current, str):
                 if not isinstance(value, str):
                     raise ConfigError(f"配置项 {key} 必须是字符串")
@@ -98,6 +102,14 @@ class AppConfig:
         if self.layout not in VALID_LAYOUTS:
             raise ConfigError(
                 f"layout 必须是 {' 或 '.join(VALID_LAYOUTS)}，当前为 {self.layout!r}"
+            )
+        if isinstance(self.texture_workers, bool) or not isinstance(
+            self.texture_workers, int
+        ):
+            raise ConfigError("texture_workers 必须是整数")
+        if not 0 <= self.texture_workers <= 16:
+            raise ConfigError(
+                "texture_workers 必须在 0 到 16 之间（0=自动，1=关闭多线程）"
             )
         if not self.executable.strip():
             raise ConfigError("executable 不能为空")
@@ -175,6 +187,8 @@ class AppConfig:
 def _toml_value(value: Any) -> str:
     if isinstance(value, bool):
         return "true" if value else "false"
+    if isinstance(value, int):
+        return str(value)
     if isinstance(value, str):
         return json.dumps(value, ensure_ascii=False)
     if isinstance(value, (list, tuple)):
@@ -240,6 +254,11 @@ def parse_config_value(key: str, raw: str) -> Any:
         if lowered in {"0", "false", "no", "off"}:
             return False
         raise ConfigError(f"配置项 {key} 需要布尔值 (true/false)，收到 {raw!r}")
+    if isinstance(default, int):
+        try:
+            return int(raw.strip())
+        except ValueError as error:
+            raise ConfigError(f"配置项 {key} 需要整数，收到 {raw!r}") from error
     if key in {"packages", "include_patterns", "bgm_dirs"}:
         return [item.strip() for item in raw.split(",") if item.strip()]
     if key == "category_overrides":
